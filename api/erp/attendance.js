@@ -1082,6 +1082,10 @@ function sendJsonResponse(res, statusCode, data) {
 /**
  * Standard Vercel Serverless Function entry point.
  * Dual-compatible with Node.js (req, res) and Vite dev middleware.
+ *
+ * When DSU_ERP_PROXY_URL is set (e.g. a Railway proxy), all ERP requests
+ * are forwarded there instead of calling ums.mydsi.org directly.
+ * This bypasses the Vercel→ums.mydsi.org campus firewall block.
  */
 export default async function handler(req, res) {
   // CORS & Preflight headers
@@ -1129,6 +1133,28 @@ export default async function handler(req, res) {
       error: 'Invalid JSON request body',
     });
   }
+
+  // ── Proxy delegation mode ────────────────────────────────────────────────
+  // When DSU_ERP_PROXY_URL is set, forward the request to an external proxy
+  // (e.g. a Railway-hosted server that can reach ums.mydsi.org).
+  const proxyUrl = process.env.DSU_ERP_PROXY_URL;
+  if (proxyUrl && isVercelRuntime()) {
+    const proxyEndpoint = proxyUrl.replace(/\/+$/, '') + '/api/erp/attendance';
+    try {
+      const proxyRes = await fetch(proxyEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(25000),
+      });
+      const proxyData = await proxyRes.json();
+      return sendJsonResponse(res, proxyRes.status, proxyData);
+    } catch (proxyErr) {
+      console.error('[handler] Proxy delegation failed:', proxyErr?.message);
+      // Fall through to direct ERP call if proxy is unreachable
+    }
+  }
+  // ────────────────────────────────────────────────────────────────────────
 
   const totalBudgetMs = isVercelRuntime() ? VERCEL_TOTAL_BUDGET_MS : LOCAL_TOTAL_BUDGET_MS;
   const deadline = Date.now() + totalBudgetMs;
