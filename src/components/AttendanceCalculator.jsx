@@ -398,20 +398,24 @@ export default function AttendanceCalculator() {
 
   // Interactive +1 attended, +1 missed, and undo simulations
   const adjustClass = (id, deltaAttended, deltaTotal) => {
+    const targetSubject = subjects.find((s) => s.id === id);
+    if (!targetSubject) return;
+
+    const curAtt = Number(targetSubject.attended) || 0;
+    const curTot = Number(targetSubject.total ?? targetSubject.conducted) || 0;
+
+    setHistory((h) => ({
+      ...h,
+      [id]: [...(h[id] || []), { attended: curAtt, total: curTot }],
+    }));
+
     setSubjects((prev) =>
       prev.map((s) => {
         if (s.id !== id) return s;
-        const curAtt = Number(s.attended) || 0;
-        const curTot = Number(s.total ?? s.conducted) || 0;
-
-        // Push current state to history
-        setHistory((h) => ({
-          ...h,
-          [id]: [...(h[id] || []), { attended: curAtt, total: curTot }],
-        }));
-
-        const newAttended = Math.max(0, curAtt + deltaAttended);
-        const newTotal = Math.max(newAttended, curTot + deltaTotal);
+        const baseAtt = Number(s.attended) || 0;
+        const baseTot = Number(s.total ?? s.conducted) || 0;
+        const newAttended = Math.max(0, baseAtt + deltaAttended);
+        const newTotal = Math.max(newAttended, baseTot + deltaTotal);
         const newPct = calculatePercentage(newAttended, newTotal);
 
         return {
@@ -511,12 +515,22 @@ export default function AttendanceCalculator() {
     setSubjects((prev) => prev.filter((s) => s.id !== id));
   };
 
-  // Quick Calculator Advice
+  // Quick Calculator normalized values & advice
+  const normalizedQuick = useMemo(() => {
+    const rawAtt = Number(quickInput.attended) || 0;
+    const rawTot = Number(quickInput.total) || 0;
+    const att = Math.max(0, rawAtt);
+    const tot = Math.max(att, rawTot);
+    return {
+      att,
+      tot,
+      isClamped: rawAtt >= 0 && rawTot >= 0 && rawAtt > rawTot,
+    };
+  }, [quickInput]);
+
   const quickAdvice = useMemo(() => {
-    const att = Math.max(0, Number(quickInput.attended) || 0);
-    const tot = Math.max(att, Number(quickInput.total) || 0);
-    return calculateStaticAdvice(att, tot, targetPct);
-  }, [quickInput, targetPct]);
+    return calculateStaticAdvice(normalizedQuick.att, normalizedQuick.tot, targetPct);
+  }, [normalizedQuick, targetPct]);
 
   return (
     <div className="attendance-page">
@@ -927,14 +941,14 @@ export default function AttendanceCalculator() {
               style={{
                 marginTop: "18px",
                 paddingTop: "16px",
-                borderTop: "1px solid rgba(255,255,255,0.08)",
+                borderTop: "1px solid rgba(128,128,128,0.2)",
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px", flexWrap: "wrap", gap: "8px" }}>
-                <h5 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "var(--foreground, #f8fafc)" }}>
+                <h5 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "var(--ink)" }}>
                   Personalized Weekly Class Schedule ({timetable.totalWeeklyClasses} classes/week)
                 </h5>
-                <span style={{ fontSize: "12px", color: "var(--muted, #94a3b8)" }}>
+                <span style={{ fontSize: "12px", color: "var(--muted)" }}>
                   Synced from DSU ERP TimeTable Portal
                 </span>
               </div>
@@ -952,8 +966,8 @@ export default function AttendanceCalculator() {
                     <div
                       key={day}
                       style={{
-                        background: "rgba(255,255,255,0.03)",
-                        border: "1px solid rgba(255,255,255,0.06)",
+                        background: "var(--surface)",
+                        border: "1px solid rgba(128,128,128,0.18)",
                         borderRadius: "10px",
                         padding: "10px 12px",
                       }}
@@ -962,9 +976,9 @@ export default function AttendanceCalculator() {
                         style={{
                           fontWeight: 700,
                           fontSize: "13px",
-                          color: "#60a5fa",
+                          color: "#2563eb",
                           marginBottom: "8px",
-                          borderBottom: "1px solid rgba(255,255,255,0.05)",
+                          borderBottom: "1px solid rgba(128,128,128,0.15)",
                           paddingBottom: "4px",
                         }}
                       >
@@ -977,22 +991,23 @@ export default function AttendanceCalculator() {
                             style={{
                               fontSize: "12px",
                               lineHeight: "1.4",
-                              background: "rgba(0,0,0,0.2)",
+                              background: "rgba(128,128,128,0.08)",
+                              border: "1px solid rgba(128,128,128,0.12)",
                               padding: "6px 8px",
                               borderRadius: "6px",
                             }}
                           >
-                            <div style={{ fontWeight: 600, color: "#f1f5f9" }}>
+                            <div style={{ fontWeight: 600, color: "var(--ink)" }}>
                               {slot.code === slot.title ? slot.title : `${slot.code}: ${slot.title || "Class"}`}
                             </div>
                             {slot.location && (
-                              <div style={{ fontSize: "11px", color: "var(--muted, #94a3b8)", marginTop: "2px" }}>
+                              <div style={{ fontSize: "11px", color: "var(--muted)", marginTop: "2px" }}>
                                 📍 {slot.location} {slot.faculty ? `• ${slot.faculty}` : ""}
                               </div>
                             )}
-                            <div style={{ display: "flex", justifyContent: "space-between", marginTop: "3px", color: "var(--muted, #94a3b8)", fontSize: "11px" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", marginTop: "3px", color: "var(--muted)", fontSize: "11px" }}>
                               <span>{slot.time}</span>
-                              <span style={{ color: slot.slotType === "Practical" ? "#c084fc" : slot.slotType === "Activity" ? "#f59e0b" : "#93c5fd" }}>
+                              <span style={{ fontWeight: 600, color: slot.slotType === "Practical" ? "#9333ea" : slot.slotType === "Activity" ? "#d97706" : "#2563eb" }}>
                                 {slot.slotType}
                               </span>
                             </div>
@@ -1334,6 +1349,11 @@ export default function AttendanceCalculator() {
               </div>
 
               {/* Quick Result Box */}
+              {normalizedQuick.isClamped && (
+                <p style={{ fontSize: "12px", color: "var(--att-yellow)", margin: "0 0 12px" }}>
+                  Note: Attended classes cannot exceed total conducted; using {normalizedQuick.att} / {normalizedQuick.tot} for calculation.
+                </p>
+              )}
               <div
                 className="att-quick-result"
                 style={{
@@ -1369,8 +1389,8 @@ export default function AttendanceCalculator() {
                     </thead>
                     <tbody>
                       {[1, 2, 3, 5].map((count) => {
-                        const newAtt = Number(quickInput.attended) + count;
-                        const newTot = Number(quickInput.total) + count;
+                        const newAtt = normalizedQuick.att + count;
+                        const newTot = normalizedQuick.tot + count;
                         const newPct = calculatePercentage(newAtt, newTot);
                         return (
                           <tr key={`attend-${count}`}>
@@ -1382,8 +1402,8 @@ export default function AttendanceCalculator() {
                         );
                       })}
                       {[1, 2, 3].map((count) => {
-                        const newAtt = Number(quickInput.attended);
-                        const newTot = Number(quickInput.total) + count;
+                        const newAtt = normalizedQuick.att;
+                        const newTot = normalizedQuick.tot + count;
                         const newPct = calculatePercentage(newAtt, newTot);
                         return (
                           <tr key={`miss-${count}`}>

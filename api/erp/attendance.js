@@ -13,6 +13,7 @@
 
 import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
+import process from 'node:process';
 import { computeRemainingClasses } from '../../src/lib/attendanceCalculations.js';
 
 const getDsuErpBase = () => process.env.DSU_ERP_BASE_URL || 'https://ums.mydsi.org';
@@ -1134,28 +1135,6 @@ export default async function handler(req, res) {
     });
   }
 
-  // ── Proxy delegation mode ────────────────────────────────────────────────
-  // When DSU_ERP_PROXY_URL is set, forward the request to an external proxy
-  // (e.g. a Railway-hosted server that can reach ums.mydsi.org).
-  const proxyUrl = process.env.DSU_ERP_PROXY_URL;
-  if (proxyUrl && isVercelRuntime()) {
-    const proxyEndpoint = proxyUrl.replace(/\/+$/, '') + '/api/erp/attendance';
-    try {
-      const proxyRes = await fetch(proxyEndpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(25000),
-      });
-      const proxyData = await proxyRes.json();
-      return sendJsonResponse(res, proxyRes.status, proxyData);
-    } catch (proxyErr) {
-      console.error('[handler] Proxy delegation failed:', proxyErr?.message);
-      // Fall through to direct ERP call if proxy is unreachable
-    }
-  }
-  // ────────────────────────────────────────────────────────────────────────
-
   const totalBudgetMs = isVercelRuntime() ? VERCEL_TOTAL_BUDGET_MS : LOCAL_TOTAL_BUDGET_MS;
   const deadline = Date.now() + totalBudgetMs;
 
@@ -1178,6 +1157,52 @@ export default async function handler(req, res) {
         error: 'Username and password are required',
       });
     }
+
+    // ── Proxy delegation mode ────────────────────────────────────────────────
+    // When DSU_ERP_PROXY_URL is set, forward the validated request to the
+    // external proxy (e.g. Railway/Render) that can reach ums.mydsi.org.
+    const proxyUrl = process.env.DSU_ERP_PROXY_URL;
+    if (proxyUrl && (isVercelRuntime() || process.env.DSU_USE_PROXY === 'true')) {
+      const proxyEndpoint = proxyUrl.replace(/\/+$/, '') + '/api/erp/attendance';
+      const headers = { 'Content-Type': 'application/json' };
+      if (process.env.DSU_ERP_PROXY_TOKEN) {
+        headers['X-Proxy-Token'] = process.env.DSU_ERP_PROXY_TOKEN;
+      }
+      try {
+        const proxyRes = await fetch(proxyEndpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ username: username.trim(), password }),
+          signal: AbortSignal.timeout(22000),
+        });
+        const rawText = await proxyRes.text();
+        let proxyData = null;
+        try {
+          proxyData = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          proxyData = null;
+        }
+        if (proxyData && typeof proxyData === 'object') {
+          return sendJsonResponse(res, proxyRes.status, proxyData);
+        }
+        return sendJsonResponse(res, proxyRes.status >= 400 ? proxyRes.status : 502, {
+          success: false,
+          errorCode: 'ERP_PROXY_ERROR',
+          error: `ERP proxy returned an invalid response (HTTP ${proxyRes.status}). Please try again in a few seconds.`,
+        });
+      } catch (proxyErr) {
+        const classified = classifyNetworkError(proxyErr);
+        return sendJsonResponse(res, classified.statusCode, {
+          success: false,
+          errorCode: classified.errorCode,
+          error:
+            classified.statusCode === 504
+              ? 'DSU ERP proxy timed out while contacting ums.mydsi.org. Please try again.'
+              : `Unable to reach DSU ERP proxy (${proxyErr?.message || 'network error'}).`,
+        });
+      }
+    }
+    // ────────────────────────────────────────────────────────────────────────
 
     // 1. Authenticate against DSU ERP
     const authResult = await authenticateDsuErp(username, password, { deadline });

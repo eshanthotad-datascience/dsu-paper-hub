@@ -10,7 +10,9 @@
  * - R4: Client storage privacy (no persistent ERP cache by default, clearAttendanceCache).
  */
 
+import { Buffer } from 'node:buffer';
 import http from 'node:http';
+import process from 'node:process';
 import { describe, test, expect } from './helpers/testUtils.js';
 import handler, {
   authenticateDsuErp,
@@ -308,6 +310,67 @@ describe('Tier 5: R2 ERP Login, Cookies, & Cloud Timeout Classification', () => 
     } finally {
       if (prevBase === undefined) delete process.env.DSU_ERP_BASE_URL;
       else process.env.DSU_ERP_BASE_URL = prevBase;
+      await new Promise((r) => srv.close(r));
+    }
+  });
+
+  test('R2-06: handler delegates cleanly via DSU_ERP_PROXY_URL and classifies non-JSON proxy errors', async () => {
+    let seenToken = '';
+    const srv = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/api/erp/attendance') {
+        seenToken = req.headers['x-proxy-token'] || '';
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (body.password === 'bad_proxy') {
+            res.writeHead(502, { 'Content-Type': 'text/html' });
+            res.end('<html>Bad Gateway</html>');
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            success: true,
+            studentName: 'PROXY STUDENT',
+            usn: body.username,
+            overall: { conducted: 10, attended: 9, absent: 1, percentage: 90 },
+            subjects: [],
+            timetable: { totalWeeklyClasses: 21 },
+          }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const prevProxyUrl = process.env.DSU_ERP_PROXY_URL;
+    const prevUseProxy = process.env.DSU_USE_PROXY;
+    const prevToken = process.env.DSU_ERP_PROXY_TOKEN;
+    process.env.DSU_ERP_PROXY_URL = `http://127.0.0.1:${srv.address().port}`;
+    process.env.DSU_USE_PROXY = 'true';
+    process.env.DSU_ERP_PROXY_TOKEN = 'secret-tok';
+    try {
+      const okRes = createMockRes();
+      await handler({ method: 'POST', body: { username: ' 26UGENG2233 ', password: 'valid' } }, okRes);
+      expect(okRes.statusCode).toBe(200);
+      expect(okRes.body.success).toBe(true);
+      expect(okRes.body.studentName).toBe('PROXY STUDENT');
+      expect(seenToken).toBe('secret-tok');
+
+      const badRes = createMockRes();
+      await handler({ method: 'POST', body: { username: '26UGENG2233', password: 'bad_proxy' } }, badRes);
+      expect(badRes.statusCode).toBe(502);
+      expect(badRes.body.success).toBe(false);
+      expect(badRes.body.errorCode).toBe('ERP_PROXY_ERROR');
+    } finally {
+      if (prevProxyUrl === undefined) delete process.env.DSU_ERP_PROXY_URL;
+      else process.env.DSU_ERP_PROXY_URL = prevProxyUrl;
+      if (prevUseProxy === undefined) delete process.env.DSU_USE_PROXY;
+      else process.env.DSU_USE_PROXY = prevUseProxy;
+      if (prevToken === undefined) delete process.env.DSU_ERP_PROXY_TOKEN;
+      else process.env.DSU_ERP_PROXY_TOKEN = prevToken;
       await new Promise((r) => srv.close(r));
     }
   });
