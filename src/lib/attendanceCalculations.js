@@ -291,8 +291,143 @@ export function parseLocalDate(input) {
   return d;
 }
 
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/**
+ * Normalizes a course title for resilient matching across ERP Attendance and TimeTable tables.
+ */
+export function normalizeCourseTitle(title) {
+  if (!title || typeof title !== 'string') return '';
+  return title
+    .toUpperCase()
+    .replace(/\((?:THEORY|PRACTICAL|LAB|LABORATORY|LECTURE|TUTORIAL)\)/g, ' ')
+    .replace(/&/g, ' AND ')
+    .replace(/[^A-Z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function courseTitlesMatch(titleA, titleB) {
+  const a = normalizeCourseTitle(titleA);
+  const b = normalizeCourseTitle(titleB);
+  if (!a || !b) return false;
+  if (a === b) return true;
+
+  // Handle minor suffix differences like "INTRODUCTION TO C" vs "INTRODUCTION TO C PROGRAMMING"
+  if (a.length >= 8 && b.length >= 8 && (a.startsWith(b) || b.startsWith(a))) {
+    return true;
+  }
+
+  const tokensA = new Set(a.split(' ').filter(Boolean));
+  const tokensB = new Set(b.split(' ').filter(Boolean));
+  const minSize = Math.min(tokensA.size, tokensB.size);
+  if (minSize < 2) return false;
+
+  let overlap = 0;
+  for (const tok of tokensA) {
+    if (tokensB.has(tok)) overlap++;
+  }
+  return overlap / minSize >= 0.85 && overlap / Math.max(tokensA.size, tokensB.size) >= 0.75;
+}
+
+/**
+ * Matches a subject from #tblAttendance against parsed #sample_1 timetable slots,
+ * bridging course-code differences between Attendance and TimeTable tables and separating Theory/Practical.
+ */
+export function matchTimetableHoursForSubject(subject, timetable) {
+  const empty = { weeklyHours: 0, matchedSlotsByDay: {}, matchedBy: 'none' };
+  if (!subject || !timetable) return empty;
+
+  const subCode = String(subject.code || '').trim().toUpperCase();
+  const subTitle = subject.baseName || subject.name || '';
+  const subSlotType = String(subject.slotType || '').trim().toLowerCase();
+  const scheduleByDay = timetable.scheduleByDay;
+
+  if (scheduleByDay && typeof scheduleByDay === 'object') {
+    const codeMatchedByDay = {};
+    const titleMatchedByDay = {};
+    let hasCodeMatches = false;
+    let hasTitleMatches = false;
+
+    for (const [day, slots] of Object.entries(scheduleByDay)) {
+      if (!Array.isArray(slots)) continue;
+      for (const slot of slots) {
+        if (!slot || String(slot.slotType || '').toLowerCase() === 'activity') continue;
+        const slotCode = String(slot.code || '').trim().toUpperCase();
+        if (subCode && slotCode && slotCode === subCode) {
+          hasCodeMatches = true;
+          if (!codeMatchedByDay[day]) codeMatchedByDay[day] = [];
+          codeMatchedByDay[day].push(slot);
+        } else if (subTitle && courseTitlesMatch(subTitle, slot.title || '')) {
+          hasTitleMatches = true;
+          if (!titleMatchedByDay[day]) titleMatchedByDay[day] = [];
+          titleMatchedByDay[day].push(slot);
+        }
+      }
+    }
+
+    const courseMatchedByDay = hasCodeMatches ? codeMatchedByDay : (hasTitleMatches ? titleMatchedByDay : null);
+    if (courseMatchedByDay) {
+      const slotTypeFilteredByDay = {};
+      let slotTypeHours = 0;
+      let allCourseHours = 0;
+
+      for (const [day, slots] of Object.entries(courseMatchedByDay)) {
+        for (const slot of slots) {
+          const hrs = Number(slot.hours) > 0 ? Number(slot.hours) : 1;
+          allCourseHours += hrs;
+          if (!subSlotType || String(slot.slotType || 'Theory').toLowerCase() === subSlotType) {
+            if (!slotTypeFilteredByDay[day]) slotTypeFilteredByDay[day] = [];
+            slotTypeFilteredByDay[day].push(slot);
+            slotTypeHours += hrs;
+          }
+        }
+      }
+
+      if (slotTypeHours > 0) {
+        return {
+          weeklyHours: slotTypeHours,
+          matchedSlotsByDay: slotTypeFilteredByDay,
+          matchedBy: hasCodeMatches ? 'code_and_slot' : 'title_and_slot',
+        };
+      }
+
+      if (!subSlotType && allCourseHours > 0) {
+        return {
+          weeklyHours: allCourseHours,
+          matchedSlotsByDay: courseMatchedByDay,
+          matchedBy: hasCodeMatches ? 'code' : 'title',
+        };
+      }
+    }
+  }
+
+  // Fallback to pre-aggregated maps if scheduleByDay wasn't provided
+  if (subCode) {
+    const slotKey = `${subCode}_${subSlotType}`;
+    if (subSlotType && timetable.weeklyHoursBySlot?.[slotKey] > 0) {
+      return {
+        weeklyHours: timetable.weeklyHoursBySlot[slotKey],
+        matchedSlotsByDay: {},
+        matchedBy: 'slot_map',
+      };
+    }
+    if (timetable.weeklyHoursByCourse?.[subCode] > 0) {
+      return {
+        weeklyHours: timetable.weeklyHoursByCourse[subCode],
+        matchedSlotsByDay: {},
+        matchedBy: 'course_map',
+      };
+    }
+  }
+
+  return empty;
+}
+
 /**
  * Computes remaining class instances between startDate (or today) and semesterEndDate.
+ * Accepts numeric day keys (0..6) or weekday names ('Monday'..'Saturday'),
+ * excludes Activity slots, and counts multi-hour blocks (slot.hours).
  */
 export function computeRemainingClasses({
   timetableByDay = {},
@@ -345,9 +480,16 @@ export function computeRemainingClasses({
     }
 
     if (!isHoliday) {
-      const dayClasses = timetableByDay[dayOfWeek];
+      const dayClasses = timetableByDay[dayOfWeek] ?? timetableByDay[DAY_NAMES[dayOfWeek]];
       if (Array.isArray(dayClasses)) {
-        futureCount += dayClasses.length;
+        for (const slot of dayClasses) {
+          if (slot && typeof slot === 'object') {
+            if (String(slot.slotType || '').toLowerCase() === 'activity') continue;
+            futureCount += Number(slot.hours) > 0 ? Number(slot.hours) : 1;
+          } else {
+            futureCount += 1;
+          }
+        }
       } else if (typeof dayClasses === 'number') {
         futureCount += dayClasses;
       } else if (dayClasses !== undefined) {
@@ -369,5 +511,7 @@ export default {
   calculateStreakProjection,
   calculateCalendarProjection,
   parseLocalDate,
+  normalizeCourseTitle,
+  matchTimetableHoursForSubject,
   computeRemainingClasses
 };

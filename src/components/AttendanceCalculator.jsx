@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import {
   Calculator,
   CheckCircle2,
@@ -7,30 +7,61 @@ import {
   Plus,
   Trash2,
   Edit2,
-  Lock,
   User,
   ShieldCheck,
   RefreshCw,
   Sliders,
   ChevronDown,
   ChevronUp,
-  Sparkles,
   BookOpen,
-  ArrowRight,
   Info,
   Calendar,
   Clock,
-  Flame,
   GraduationCap
 } from "lucide-react";
 import { fetchAttendance, clearAttendanceCache } from "../lib/erpClient";
 import {
   calculatePercentage,
-  calculateOverallAttendance,
   calculateStaticAdvice,
-  calculateCalendarProjection
+  calculateCalendarProjection,
+  computeRemainingClasses,
+  matchTimetableHoursForSubject
 } from "../lib/attendanceCalculations";
 import academicCalendar from "../data/academicCalendar.json";
+
+const ERP_STORAGE_KEYS = [
+  "dsu_student_profile",
+  "dsu_student_creds",
+  "dsu_attendance_last_synced",
+  "dsu_attendance_timetable",
+  "dsu_attendance_subjects",
+  "dsu_attendance_cache",
+];
+
+function purgeErpStorage() {
+  for (const store of [
+    typeof localStorage !== "undefined" ? localStorage : null,
+    typeof sessionStorage !== "undefined" ? sessionStorage : null,
+  ]) {
+    if (!store) continue;
+    for (const key of ERP_STORAGE_KEYS) {
+      try {
+        store.removeItem(key);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }
+  clearAttendanceCache();
+}
+
+const EMPTY_PROFILE = {
+  usn: "",
+  studentName: "",
+  branch: "",
+  semester: "",
+  isSaved: false,
+};
 
 // Authoritative verified courses from Dayananda Sagar University ERP (GNUMS)
 const DEFAULT_DEMO_SUBJECTS = [
@@ -44,17 +75,16 @@ const DEFAULT_DEMO_SUBJECTS = [
   { id: "26EN1112_theory", code: "26EN1112", name: "INDIAN CONSTITUTION & LAW (Theory)", baseName: "INDIAN CONSTITUTION & LAW", slotType: "Theory", conducted: 2, attended: 2, absent: 0, total: 2, percentage: 100.0 },
 ];
 
-// Default personalized weekly class timetable parsed from DSU ERP portal
+// Default sample weekly class timetable (used only prior to live ERP sign-in)
 const DEFAULT_TIMETABLE = {
   academicYear: "2026-2027",
   lastWorkingDay: "2026-12-19",
   semesterEndDate: "2026-12-24",
-  totalWeeklyClasses: 18,
-  approxRemainingClasses: 92,
+  totalWeeklyClasses: 20,
   weeklyHoursByCourse: {
     "26EN1101": 3,
-    "26EN1102": 3,
-    "26EN1105": 3,
+    "26EN1102": 4,
+    "26EN1105": 4,
     "26EN1107": 3,
     "26EN1110": 3,
     "26EN1111": 2,
@@ -62,114 +92,72 @@ const DEFAULT_TIMETABLE = {
   },
   scheduleByDay: {
     Monday: [
-      { code: "26EN1101", title: "LINEAR ALGEBRA AND DATA FOUNDATIONS", time: "08:30 AM to 09:30 AM", slotType: "Theory", location: "Classroom - A420", faculty: "Dr. ANUP KUMAR BEHERA" },
-      { code: "LIBRARY-HR", title: "LIBRARY-HR", time: "09:30 AM to 10:30 AM", slotType: "Activity", location: "", faculty: "" },
-      { code: "26EN1102", title: "ENGINEERING CHEMISTRY FOR CS CLUSTER", time: "11:00 AM to 11:50 AM", slotType: "Theory", location: "Classroom - A420", faculty: "Dr. NINGARAJU.C" },
-      { code: "26EN1110", title: "DESIGN STUDIO I: ENGINEERING PROBLEM SOLVING", time: "11:50 AM to 12:40 PM", slotType: "Theory", location: "Classroom - A420", faculty: "Dr. SATHYAMOORTHY B" },
-      { code: "OFFICE-HR", title: "OFFICE-HR", time: "12:40 PM to 01:30 PM", slotType: "Activity", location: "", faculty: "" },
-      { code: "26EN1110", title: "DESIGN STUDIO I: ENGINEERING PROBLEM SOLVING", time: "03:35 PM to 04:25 PM", slotType: "Theory", location: "Classroom - A420", faculty: "Dr. SATHYAMOORTHY B" },
+      { code: "26EN1101", title: "LINEAR ALGEBRA AND DATA FOUNDATIONS", time: "08:30 AM to 09:30 AM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Dr. ANUP KUMAR BEHERA" },
+      { code: "LIBRARY-HR", title: "LIBRARY-HR", time: "09:30 AM to 10:30 AM", slotType: "Activity", hours: 1, location: "", faculty: "" },
+      { code: "26EN1102", title: "ENGINEERING CHEMISTRY FOR CS CLUSTER", time: "11:00 AM to 11:50 AM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Dr. NINGARAJU.C" },
+      { code: "26EN1110", title: "DESIGN STUDIO I: ENGINEERING PROBLEM SOLVING", time: "11:50 AM to 12:40 PM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Dr. SATHYAMOORTHY B" },
+      { code: "OFFICE-HR", title: "OFFICE-HR", time: "12:40 PM to 01:30 PM", slotType: "Activity", hours: 1, location: "", faculty: "" },
+      { code: "26EN1110", title: "DESIGN STUDIO I: ENGINEERING PROBLEM SOLVING", time: "03:35 PM to 04:25 PM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Dr. SATHYAMOORTHY B" },
     ],
     Tuesday: [
-      { code: "26EN1105", title: "ENGINEERING GRAPHICS & GENERATIVE DESIGN FOR CS CLUSTER", time: "08:30 AM to 10:30 AM", slotType: "Practical", location: "Laboratory - A405", faculty: "Mr. KARTHIK S B" },
-      { code: "26EN1107", title: "ENGINEERING SCIENCE COURSE II FOR CS - INTRODUCTION TO C", time: "11:00 AM to 11:50 AM", slotType: "Theory", location: "Classroom - A420", faculty: "Mr. MAHENDRA" },
-      { code: "26EN1101", title: "LINEAR ALGEBRA AND DATA FOUNDATIONS", time: "12:40 PM to 01:30 PM", slotType: "Theory", location: "Classroom - A420", faculty: "Dr. ANUP KUMAR BEHERA" },
-      { code: "MENTOR-HR", title: "MENTOR-HR", time: "02:45 PM to 03:35 PM", slotType: "Activity", location: "", faculty: "" },
+      { code: "26EN1105", title: "ENGINEERING GRAPHICS & GENERATIVE DESIGN FOR CS CLUSTER", time: "08:30 AM to 10:30 AM", slotType: "Practical", hours: 2, location: "Laboratory - A405", faculty: "Mr. KARTHIK S B" },
+      { code: "26EN1107", title: "ENGINEERING SCIENCE COURSE II FOR CS - INTRODUCTION TO C", time: "11:00 AM to 11:50 AM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Mr. MAHENDRA" },
+      { code: "26EN1101", title: "LINEAR ALGEBRA AND DATA FOUNDATIONS", time: "12:40 PM to 01:30 PM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Dr. ANUP KUMAR BEHERA" },
+      { code: "MENTOR-HR", title: "MENTOR-HR", time: "02:45 PM to 03:35 PM", slotType: "Activity", hours: 1, location: "", faculty: "" },
     ],
     Wednesday: [
-      { code: "26EN1105", title: "ENGINEERING GRAPHICS & GENERATIVE DESIGN FOR CS CLUSTER", time: "08:30 AM to 09:30 AM", slotType: "Theory", location: "Classroom - A420", faculty: "Mr. KARTHIK S B" },
-      { code: "26EN1107", title: "ENGINEERING SCIENCE COURSE II FOR CS - INTRODUCTION TO C", time: "09:30 AM to 10:30 AM", slotType: "Theory", location: "Classroom - A420", faculty: "Mr. MAHENDRA" },
-      { code: "26EN1111", title: "ENVIRONMENTAL SCIENCE", time: "11:50 AM to 12:40 PM", slotType: "Theory", location: "Seminar Hall - A103", faculty: "Mr. IZAAZ F" },
-      { code: "26EN1102", title: "ENGINEERING CHEMISTRY FOR CS CLUSTER", time: "02:45 PM to 04:25 PM", slotType: "Practical", location: "Laboratory - A118", faculty: "Dr. NINGARAJU.C" },
+      { code: "26EN1105", title: "ENGINEERING GRAPHICS & GENERATIVE DESIGN FOR CS CLUSTER", time: "08:30 AM to 09:30 AM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Mr. KARTHIK S B" },
+      { code: "26EN1107", title: "ENGINEERING SCIENCE COURSE II FOR CS - INTRODUCTION TO C", time: "09:30 AM to 10:30 AM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Mr. MAHENDRA" },
+      { code: "26EN1111", title: "ENVIRONMENTAL SCIENCE", time: "11:50 AM to 12:40 PM", slotType: "Theory", hours: 1, location: "Seminar Hall - A103", faculty: "Mr. IZAAZ F" },
+      { code: "26EN1102", title: "ENGINEERING CHEMISTRY FOR CS CLUSTER", time: "02:45 PM to 04:25 PM", slotType: "Practical", hours: 2, location: "Laboratory - A118", faculty: "Dr. NINGARAJU.C" },
     ],
     Thursday: [
-      { code: "26EN1111", title: "ENVIRONMENTAL SCIENCE", time: "08:30 AM to 09:30 AM", slotType: "Theory", location: "Seminar Hall - A103", faculty: "Mr. IZAAZ F" },
-      { code: "26EN1101", title: "LINEAR ALGEBRA AND DATA FOUNDATIONS", time: "11:50 AM to 12:40 PM", slotType: "Theory", location: "Classroom - A420", faculty: "Dr. ANUP KUMAR BEHERA" },
-      { code: "26EN1107", title: "ENGINEERING SCIENCE COURSE II FOR CS - INTRODUCTION TO C", time: "12:40 PM to 01:30 PM", slotType: "Theory", location: "Classroom - A420", faculty: "Mr. MAHENDRA" },
+      { code: "26EN1111", title: "ENVIRONMENTAL SCIENCE", time: "08:30 AM to 09:30 AM", slotType: "Theory", hours: 1, location: "Seminar Hall - A103", faculty: "Mr. IZAAZ F" },
+      { code: "26EN1101", title: "LINEAR ALGEBRA AND DATA FOUNDATIONS", time: "11:50 AM to 12:40 PM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Dr. ANUP KUMAR BEHERA" },
+      { code: "26EN1107", title: "ENGINEERING SCIENCE COURSE II FOR CS - INTRODUCTION TO C", time: "12:40 PM to 01:30 PM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Mr. MAHENDRA" },
     ],
     Friday: [
-      { code: "26EN1110", title: "DESIGN STUDIO I: ENGINEERING PROBLEM SOLVING", time: "08:30 AM to 09:30 AM", slotType: "Theory", location: "Classroom - A343", faculty: "Dr. SATHYAMOORTHY B" },
-      { code: "26EN1102", title: "ENGINEERING CHEMISTRY FOR CS CLUSTER", time: "09:30 AM to 10:30 AM", slotType: "Theory", location: "Classroom - A420", faculty: "Dr. NINGARAJU.C" },
-      { code: "26EN1105", title: "ENGINEERING GRAPHICS & GENERATIVE DESIGN FOR CS CLUSTER", time: "11:50 AM to 12:40 PM", slotType: "Theory", location: "Classroom - A420", faculty: "Mr. KARTHIK S B" },
-      { code: "26EN1112", title: "INDIAN CONSTITUTION & LAW", time: "12:40 PM to 01:30 PM", slotType: "Theory", location: "Classroom - A420", faculty: "Ms. GOWTHAMI B N" },
+      { code: "26EN1110", title: "DESIGN STUDIO I: ENGINEERING PROBLEM SOLVING", time: "08:30 AM to 09:30 AM", slotType: "Theory", hours: 1, location: "Classroom - A343", faculty: "Dr. SATHYAMOORTHY B" },
+      { code: "26EN1102", title: "ENGINEERING CHEMISTRY FOR CS CLUSTER", time: "09:30 AM to 10:30 AM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Dr. NINGARAJU.C" },
+      { code: "26EN1105", title: "ENGINEERING GRAPHICS & GENERATIVE DESIGN FOR CS CLUSTER", time: "11:50 AM to 12:40 PM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Mr. KARTHIK S B" },
+      { code: "26EN1112", title: "INDIAN CONSTITUTION & LAW", time: "12:40 PM to 01:30 PM", slotType: "Theory", hours: 1, location: "Classroom - A420", faculty: "Ms. GOWTHAMI B N" },
     ],
     Saturday: [],
   },
 };
 
-export default function AttendanceCalculator({ papers = [], branches = [], semesters = [] }) {
-  // Target percentage (default 75% as per DSU university rules)
+export default function AttendanceCalculator() {
+  // Target percentage (default 75% as per DSU university rules; non-PII preference)
   const [targetPct, setTargetPct] = useState(() => {
-    const saved = localStorage.getItem("dsu_attendance_target");
-    return saved ? Number(saved) : 75;
+    try {
+      const saved = localStorage.getItem("dsu_attendance_target");
+      return saved ? Number(saved) : 75;
+    } catch {
+      return 75;
+    }
   });
 
   // Active view: 'tracker' (subject list) or 'quick' (single calculator)
   const [activeTab, setActiveTab] = useState("tracker");
 
-  // Student credentials profile state
-  // Student credentials profile state (session-only, never persisted across users)
-  const [profile, setProfile] = useState(() => {
-    try {
-      const saved = sessionStorage.getItem("dsu_student_profile");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.usn && parsed.isSaved && parsed.studentName) {
-          return parsed;
-        }
-      }
-    } catch {}
-    return {
-      usn: "",
-      password: "",
-      studentName: "",
-      branch: "",
-      semester: "",
-      isSaved: false,
-    };
-  });
+  // In-memory only student profile state (never persisted to storage, never holds password)
+  const [profile, setProfile] = useState(EMPTY_PROFILE);
+  const activeCredsRef = useRef(null);
 
-  const [showProfileForm, setShowProfileForm] = useState(!profile.isSaved);
+  const [showProfileForm, setShowProfileForm] = useState(true);
   const [profileInput, setProfileInput] = useState({
-    usn: profile.usn || "",
-    password: profile.password || "",
-    branch: profile.branch || "",
-    semester: profile.semester || "",
+    usn: "",
+    password: "",
   });
 
   // ERP Sync states
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncError, setSyncError] = useState(null);
   const [syncSuccess, setSyncSuccess] = useState(null);
-  const [lastSyncedTime, setLastSyncedTime] = useState(() => {
-    return sessionStorage.getItem("dsu_attendance_last_synced") || null;
-  });
+  const [lastSyncedTime, setLastSyncedTime] = useState(null);
 
-  // Automatic privacy cleanup: purge any previous user credentials from localStorage
-  useEffect(() => {
-    try {
-      localStorage.removeItem("dsu_student_profile");
-      localStorage.removeItem("dsu_student_creds");
-      localStorage.removeItem("dsu_attendance_last_synced");
-    } catch {}
-  }, []);
-
-  // Subject list state with legacy cache purging
-  const [subjects, setSubjects] = useState(() => {
-    try {
-      const saved = localStorage.getItem("dsu_attendance_subjects");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        // Purge legacy demo subjects (e.g. 23CS201 or Data Structures) so user sees their actual attendance
-        const hasLegacy = parsed.some(
-          (s) => s.code === "23CS201" || s.name?.includes("Data Structures") || s.id === "1"
-        );
-        if (!hasLegacy && Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-    } catch {}
-    return DEFAULT_DEMO_SUBJECTS;
-  });
+  // Subject list state (in-memory only)
+  const [subjects, setSubjects] = useState(DEFAULT_DEMO_SUBJECTS);
 
   // Modal / form states for manual editing
   const [showAddSubject, setShowAddSubject] = useState(false);
@@ -188,25 +176,53 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
   // History state for undo functionality: { [subjectId]: [{ attended, total }] }
   const [history, setHistory] = useState({});
 
-  // Personalized weekly timetable from DSU ERP
-  const [timetable, setTimetable] = useState(() => {
-    try {
-      const saved = localStorage.getItem("dsu_attendance_timetable");
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return DEFAULT_TIMETABLE;
-  });
+  // Personalized weekly timetable from DSU ERP (in-memory only)
+  const [timetable, setTimetable] = useState(DEFAULT_TIMETABLE);
   const [showTimetable, setShowTimetable] = useState(false);
 
-  // Persist target percentage
-  useEffect(() => {
-    localStorage.setItem("dsu_attendance_target", String(targetPct));
-  }, [targetPct]);
+  // Clear all signed-in ERP state & storage
+  const clearSignedInData = useCallback((resetInput = false) => {
+    activeCredsRef.current = null;
+    purgeErpStorage();
+    setProfile(EMPTY_PROFILE);
+    setLastSyncedTime(null);
+    setSyncSuccess(null);
+    setSubjects(DEFAULT_DEMO_SUBJECTS);
+    setTimetable(DEFAULT_TIMETABLE);
+    setHistory({});
+    setShowTimetable(false);
+    setShowProfileForm(true);
+    if (resetInput) {
+      setProfileInput({ usn: "", password: "" });
+    }
+  }, []);
 
-  // Persist subjects
+  // R4 Automatic erasure on mount, unmount (navigation away), and reload/close (pagehide/beforeunload)
   useEffect(() => {
-    localStorage.setItem("dsu_attendance_subjects", JSON.stringify(subjects));
-  }, [subjects]);
+    purgeErpStorage();
+    const handlePageExit = () => {
+      activeCredsRef.current = null;
+      purgeErpStorage();
+    };
+    window.addEventListener("pagehide", handlePageExit);
+    window.addEventListener("beforeunload", handlePageExit);
+
+    return () => {
+      window.removeEventListener("pagehide", handlePageExit);
+      window.removeEventListener("beforeunload", handlePageExit);
+      activeCredsRef.current = null;
+      purgeErpStorage();
+    };
+  }, []);
+
+  // Persist non-PII target percentage preference only
+  useEffect(() => {
+    try {
+      localStorage.setItem("dsu_attendance_target", String(targetPct));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [targetPct]);
 
   // Handle DSU ERP live synchronization
   const handleSyncErp = async (e, customCreds = null) => {
@@ -228,6 +244,13 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
       return;
     }
 
+    // R4: Immediately erase prior signed-in student's data before starting a new lookup
+    if (!customCreds) {
+      clearSignedInData(false);
+    } else {
+      purgeErpStorage();
+    }
+
     setIsSyncing(true);
 
     try {
@@ -237,6 +260,9 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
       );
 
       if (!result.success) {
+        if (!customCreds || result.status === 401) {
+          clearSignedInData(false);
+        }
         setSyncError(result.error || "Failed to authenticate with DSU ERP. Please check credentials.");
         setIsSyncing(false);
         return;
@@ -255,45 +281,36 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
         percentage: Number(s.percentage) || 0,
       }));
 
-      if (erpSubjects.length > 0) {
-        setSubjects(erpSubjects);
-      }
+      setSubjects(erpSubjects);
 
-      const studentName = result.studentName || profile.studentName || "DSU Student";
+      const studentName = result.studentName || "DSU Student";
+      const normalizedUsn = creds.username.trim().toUpperCase();
       const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-      const updatedProfile = {
-        ...profileInput,
-        usn: creds.username.toUpperCase(),
-        password: creds.password,
-        studentName,
-        isSaved: true,
-      };
+      // Keep credentials strictly in in-memory ref for in-page Re-sync; never persist or store in profile state
+      activeCredsRef.current = { username: normalizedUsn, password: creds.password };
+      purgeErpStorage();
 
-      setProfile(updatedProfile);
+      setProfile({
+        usn: normalizedUsn,
+        studentName,
+        branch: "",
+        semester: "",
+        isSaved: true,
+      });
       setLastSyncedTime(nowStr);
       setShowProfileForm(false);
-      // Save strictly to sessionStorage for current tab session only
-      sessionStorage.setItem("dsu_student_profile", JSON.stringify(updatedProfile));
-      sessionStorage.setItem("dsu_attendance_last_synced", nowStr);
-      // Remove from permanent localStorage so other visitors cannot access it
-      localStorage.removeItem("dsu_student_profile");
-      localStorage.removeItem("dsu_student_creds");
+      setProfileInput({ usn: "", password: "" });
 
       if (result.timetable) {
         setTimetable(result.timetable);
-        sessionStorage.setItem("dsu_attendance_timetable", JSON.stringify(result.timetable));
+      } else {
+        setTimetable(null);
       }
 
-      if (result.notice) {
-        setSyncSuccess(
-          `Successfully synced ${erpSubjects.length} subjects for ${studentName} (${creds.username.toUpperCase()}) • ${result.notice}`
-        );
-      } else {
-        setSyncSuccess(
-          `Successfully synced ${erpSubjects.length} subjects for ${studentName} (${creds.username.toUpperCase()}) from DSU ERP.`
-        );
-      }
+      setSyncSuccess(
+        `Successfully synced ${erpSubjects.length} subjects for ${studentName} (${normalizedUsn}) from DSU ERP.`
+      );
     } catch (err) {
       setSyncError(`Error communicating with DSU ERP: ${err.message}`);
     } finally {
@@ -303,30 +320,29 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
 
   // Disconnect profile, erase credentials, and reset session
   const handleDisconnectProfile = () => {
-    const empty = {
-      usn: "",
-      password: "",
-      studentName: "",
-      branch: "",
-      semester: "",
-      isSaved: false,
-    };
-    setProfile(empty);
-    setProfileInput(empty);
-    setSyncSuccess(null);
     setSyncError(null);
-    setLastSyncedTime(null);
-    setSubjects(DEFAULT_DEMO_SUBJECTS);
-    setTimetable(DEFAULT_TIMETABLE);
-    clearAttendanceCache();
-    sessionStorage.clear();
-    localStorage.removeItem("dsu_student_profile");
-    localStorage.removeItem("dsu_student_creds");
-    localStorage.removeItem("dsu_attendance_last_synced");
-    localStorage.removeItem("dsu_attendance_timetable");
-    localStorage.removeItem("dsu_attendance_subjects");
-    setShowProfileForm(true);
+    clearSignedInData(true);
   };
+
+  const semesterLastWorkingDay =
+    timetable?.lastWorkingDay ||
+    academicCalendar.semesters?.ODD?.lastWorkingDay ||
+    academicCalendar.lastWorkingDay;
+
+  const futureSlots = useMemo(() => {
+    if (!timetable?.scheduleByDay) {
+      return typeof timetable?.approxRemainingClasses === "number"
+        ? timetable.approxRemainingClasses
+        : 0;
+    }
+    return computeRemainingClasses({
+      timetableByDay: timetable.scheduleByDay,
+      holidays: academicCalendar.holidays || [],
+      saturdayRule: academicCalendar.saturdayRule || "OFF_2ND_4TH",
+      semesterEndDate: semesterLastWorkingDay,
+      startDate: new Date(),
+    });
+  }, [timetable, semesterLastWorkingDay]);
 
   // Overall statistics derived from subjects using authoritative mathematical functions
   const overall = useMemo(() => {
@@ -337,8 +353,6 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
 
     const advice = calculateStaticAdvice(totalAttended, totalConducted, targetPct);
 
-    // Exact scheduled remaining classes until last working day (Dec 19, 2026) based on ERP timetable
-    const futureSlots = timetable?.approxRemainingClasses || 92;
     const calendarProjection = calculateCalendarProjection({
       attended: totalAttended,
       conducted: totalConducted,
@@ -357,7 +371,7 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
       adviceText: advice.adviceText,
       calendarProjection,
     };
-  }, [subjects, targetPct, timetable]);
+  }, [subjects, targetPct, futureSlots]);
 
   // Color helper based on percentage & target
   const getStatusColor = (pct, target) => {
@@ -580,11 +594,7 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
           >
             <AlertTriangle size={20} />
             <div style={{ flex: 1 }}>
-              <strong>DSU ERP Connection Notice:</strong> {
-                typeof syncError === "string" && (syncError.includes("Connect Timeout") || syncError.includes("timeout") || syncError.includes("fetch failed"))
-                  ? "DSU ERP on-campus server (ums.mydsi.org) is protected by university firewall restrictions. The calculator has automatically activated your branch curriculum snapshot so you can calculate attendance without interruption."
-                  : syncError
-              }
+              <strong>DSU ERP Connection Notice:</strong> {syncError}
             </div>
             <button
               onClick={() => setSyncError(null)}
@@ -647,7 +657,13 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
                 <button
                   className="primary-button"
                   style={{ padding: "8px 16px", fontSize: "13px", display: "inline-flex", gap: "6px", alignItems: "center" }}
-                  onClick={(e) => handleSyncErp(e, { username: profile.usn, password: profile.password })}
+                  onClick={(e) => {
+                    if (activeCredsRef.current) {
+                      handleSyncErp(e, activeCredsRef.current);
+                    } else {
+                      setShowProfileForm(true);
+                    }
+                  }}
                   disabled={isSyncing}
                 >
                   <RefreshCw size={13} className={isSyncing ? "animate-spin" : ""} />
@@ -657,7 +673,15 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
 
               <button
                 className="outline-button att-toggle-btn"
-                onClick={() => setShowProfileForm((prev) => !prev)}
+                onClick={() => {
+                  setShowProfileForm((prev) => {
+                    const next = !prev;
+                    if (next && profile.isSaved) {
+                      setProfileInput({ usn: "", password: "" });
+                    }
+                    return next;
+                  });
+                }}
               >
                 {profile.isSaved && !showProfileForm ? (
                   <>
@@ -846,7 +870,7 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
                 </p>
                 {timetable && (
                   <p style={{ margin: "4px 0 0", fontSize: "12px", color: "var(--muted, #94a3b8)", opacity: 0.9 }}>
-                    Your Schedule: <strong>{timetable.totalWeeklyClasses} classes/week</strong> • Approx <strong>{timetable.approxRemainingClasses} remaining classes</strong> till {timetable.lastWorkingDay}
+                    Your Schedule: <strong>{timetable.totalWeeklyClasses} classes/week</strong> • <strong>{futureSlots} remaining classes</strong> till {semesterLastWorkingDay}
                   </p>
                 )}
               </div>
@@ -923,7 +947,7 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
                 }}
               >
                 {Object.entries(timetable.scheduleByDay)
-                  .filter(([_, slots]) => slots && slots.length > 0)
+                  .filter(([, slots]) => slots && slots.length > 0)
                   .map(([day, slots]) => (
                     <div
                       key={day}
@@ -959,7 +983,7 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
                             }}
                           >
                             <div style={{ fontWeight: 600, color: "#f1f5f9" }}>
-                              {slot.code}: {slot.title || "Class"}
+                              {slot.code === slot.title ? slot.title : `${slot.code}: ${slot.title || "Class"}`}
                             </div>
                             {slot.location && (
                               <div style={{ fontSize: "11px", color: "var(--muted, #94a3b8)", marginTop: "2px" }}>
@@ -1115,6 +1139,20 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
                 const advice = calculateStaticAdvice(att, tot, targetPct);
                 const colors = getStatusColor(advice.pct, targetPct);
                 const subHistory = history[sub.id] || [];
+                const ttMatch = matchTimetableHoursForSubject(sub, timetable);
+                const subjectWeeklyHours = ttMatch.weeklyHours;
+                const subjectRemaining =
+                  subjectWeeklyHours > 0
+                    ? Object.keys(ttMatch.matchedSlotsByDay).length > 0
+                      ? computeRemainingClasses({
+                          timetableByDay: ttMatch.matchedSlotsByDay,
+                          holidays: academicCalendar.holidays || [],
+                          saturdayRule: academicCalendar.saturdayRule || "OFF_2ND_4TH",
+                          semesterEndDate: semesterLastWorkingDay,
+                          startDate: new Date(),
+                        })
+                      : Math.round((subjectWeeklyHours / (timetable?.totalWeeklyClasses || 1)) * futureSlots)
+                    : 0;
 
                 return (
                   <article className="att-subject-card" key={sub.id}>
@@ -1127,7 +1165,7 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
                           borderColor: colors.border,
                         }}
                       >
-                        <span className="att-score-num">{advice.pct.toFixed(0)}%</span>
+                        <span className="att-score-num">{advice.pct.toFixed(1)}%</span>
                       </div>
 
                       <div className="att-subject-info">
@@ -1146,7 +1184,7 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
                               {sub.slotType}
                             </span>
                           )}
-                          {sub.code && timetable?.weeklyHoursByCourse?.[sub.code] ? (
+                          {subjectWeeklyHours > 0 ? (
                             <span
                               className="att-code-pill"
                               style={{
@@ -1156,7 +1194,7 @@ export default function AttendanceCalculator({ papers = [], branches = [], semes
                               }}
                               title="Scheduled classes per week in DSU ERP timetable"
                             >
-                              {timetable.weeklyHoursByCourse[sub.code]} {timetable.weeklyHoursByCourse[sub.code] === 1 ? "class/wk" : "classes/wk"} (~{Math.round(timetable.weeklyHoursByCourse[sub.code] * 5.1)} left)
+                              {subjectWeeklyHours} {subjectWeeklyHours === 1 ? "hr/wk" : "hrs/wk"} ({subjectRemaining} left)
                             </span>
                           ) : null}
                           <span className="att-ratio">
