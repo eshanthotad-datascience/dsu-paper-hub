@@ -29,6 +29,7 @@ import {
   fetchAttendance,
 } from '../../src/lib/erpClient.js';
 import {
+  calculateOverallAttendance,
   computeRemainingClasses,
   matchTimetableHoursForSubject,
   normalizeCourseTitle,
@@ -506,6 +507,42 @@ describe('Tier 5: R3 Timetable Parsing & Attendance Calculations', () => {
     expect(matchedHours).toEqual([3, 2, 2, 2, 2, 2, 2, 3, 2, 1]);
     expect(matchedHours.reduce((a, b) => a + b, 0)).toBe(21);
     expect(normalizeCourseTitle('INDIAN CONSTITUTION & LAW (Lecture)')).toBe('INDIAN CONSTITUTION AND LAW');
+  });
+
+  test('R3-06: calculateOverallAttendance tracks No Attendance (NA) and totalSlots without altering percentage', () => {
+    const res = calculateOverallAttendance([
+      { attended: 100, conducted: 109, noAttendance: 4 },
+      { attended: 73, conducted: 80, noAttendance: 3 },
+    ]);
+    expect(res.totalAttended).toBe(173);
+    expect(res.totalConducted).toBe(189);
+    expect(res.totalNoAttendance).toBe(7);
+    expect(res.totalSlots).toBe(196);
+    expect(res.percentage).toBe(91.53);
+  });
+
+  test('R3-07: parseAttendanceHtml parses optional No Attendance column while excluding NA from percentage', () => {
+    const html = `
+      <span id="ctl00_lblCurrentUsername">TEST STUDENT</span>
+      <table id="tblAttendance">
+        <thead>
+          <tr><th>Sr.</th><th>Slot Type</th><th>Course</th><th>Conducted</th><th>Present</th><th>Absent</th><th>No Attendance</th><th>Attendance %</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>1</td><td>Theory</td><td>26EN1101 - LINEAR ALGEBRA</td><td>189</td><td>173</td><td>16</td><td>7</td><td>91.53 %</td></tr>
+        </tbody>
+        <tfoot>
+          <tr><td colspan="3">Total</td><td>189</td><td>173</td><td>16</td><td>7</td><td>91.53 %</td></tr>
+        </tfoot>
+      </table>
+    `;
+    const parsed = parseAttendanceHtml(html, '26UGENG2233');
+    expect(parsed.subjects[0].noAttendance).toBe(7);
+    expect(parsed.overall.conducted).toBe(189);
+    expect(parsed.overall.attended).toBe(173);
+    expect(parsed.overall.noAttendance).toBe(7);
+    expect(parsed.overall.totalSlots).toBe(196);
+    expect(parsed.overall.percentage).toBe(91.53);
   });
 });
 

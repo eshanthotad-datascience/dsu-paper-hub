@@ -26,11 +26,21 @@ export function calculatePercentage(attended, conducted) {
  */
 export function calculateOverallAttendance(subjects = [], mode = 'weighted') {
   if (!Array.isArray(subjects) || subjects.length === 0) {
-    return { percentage: 100.0, totalAttended: 0, totalConducted: 0 };
+    return {
+      percentage: 100.0,
+      totalAttended: 0,
+      totalConducted: 0,
+      totalNoAttendance: 0,
+      totalPending: 0,
+      totalSlots: 0,
+    };
   }
 
   const totalAttended = subjects.reduce((sum, s) => sum + (Number(s.attended) || 0), 0);
   const totalConducted = subjects.reduce((sum, s) => sum + (Number(s.conducted ?? s.total) || 0), 0);
+  const totalNoAttendance = subjects.reduce((sum, s) => sum + Math.max(0, Number(s.noAttendance) || 0), 0);
+  const totalPending = subjects.reduce((sum, s) => sum + Math.max(0, Number(s.pending) || 0), 0);
+  const totalSlots = totalConducted + totalNoAttendance + totalPending;
 
   if (mode === 'unweighted') {
     const valid = subjects.filter(s => (Number(s.conducted ?? s.total) || 0) > 0);
@@ -40,14 +50,20 @@ export function calculateOverallAttendance(subjects = [], mode = 'weighted') {
     return {
       percentage: Math.round(mean * 100) / 100,
       totalAttended,
-      totalConducted
+      totalConducted,
+      totalNoAttendance,
+      totalPending,
+      totalSlots,
     };
   }
 
   return {
     percentage: calculatePercentage(totalAttended, totalConducted),
     totalAttended,
-    totalConducted
+    totalConducted,
+    totalNoAttendance,
+    totalPending,
+    totalSlots,
   };
 }
 

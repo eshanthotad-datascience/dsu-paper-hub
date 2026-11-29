@@ -168,12 +168,17 @@ export default function AttendanceCalculator() {
     slotType: "Theory",
     attended: "",
     total: "",
+    noAttendance: "0",
   });
 
-  // Quick scenario calculator state
-  const [quickInput, setQuickInput] = useState({ attended: 63, total: 78 });
+  // Uncounted "No Attendance (NA)" classes (excluded from % denominator, shown for complete class clarity)
+  const [manualNoAttendance, setManualNoAttendance] = useState(0);
+  const [erpPendingCount, setErpPendingCount] = useState(0);
 
-  // History state for undo functionality: { [subjectId]: [{ attended, total }] }
+  // Quick scenario calculator state
+  const [quickInput, setQuickInput] = useState({ attended: 63, total: 78, noAttendance: 0 });
+
+  // History state for undo functionality: { [subjectId]: [{ attended, total, noAttendance }] }
   const [history, setHistory] = useState({});
 
   // Personalized weekly timetable from DSU ERP (in-memory only)
@@ -189,6 +194,8 @@ export default function AttendanceCalculator() {
     setSyncSuccess(null);
     setSubjects(DEFAULT_DEMO_SUBJECTS);
     setTimetable(DEFAULT_TIMETABLE);
+    setManualNoAttendance(0);
+    setErpPendingCount(0);
     setHistory({});
     setShowTimetable(false);
     setShowProfileForm(true);
@@ -278,10 +285,15 @@ export default function AttendanceCalculator() {
         attended: Number(s.attended) || 0,
         total: Number(s.conducted) || 0,
         conducted: Number(s.conducted) || 0,
+        noAttendance: Math.max(0, Number(s.noAttendance) || 0),
+        pending: Math.max(0, Number(s.pending) || 0),
         percentage: Number(s.percentage) || 0,
       }));
 
       setSubjects(erpSubjects);
+      const sumSubNa = erpSubjects.reduce((acc, s) => acc + (s.noAttendance || 0), 0);
+      setManualNoAttendance(Math.max(0, (Number(result.overall?.noAttendance) || 0) - sumSubNa));
+      setErpPendingCount(Math.max(0, Number(result.overall?.pending) || 0));
 
       const studentName = result.studentName || "DSU Student";
       const normalizedUsn = creds.username.trim().toUpperCase();
@@ -349,6 +361,10 @@ export default function AttendanceCalculator() {
     const totalConducted = subjects.reduce((sum, s) => sum + Number(s.total ?? s.conducted ?? 0), 0);
     const totalAttended = subjects.reduce((sum, s) => sum + Number(s.attended ?? 0), 0);
     const totalMissed = Math.max(0, totalConducted - totalAttended);
+    const subjectNoAttendance = subjects.reduce((sum, s) => sum + Math.max(0, Number(s.noAttendance) || 0), 0);
+    const totalNoAttendance = subjectNoAttendance + Math.max(0, Number(manualNoAttendance) || 0);
+    const totalPending = subjects.reduce((sum, s) => sum + Math.max(0, Number(s.pending) || 0), 0) || erpPendingCount;
+    const totalSlots = totalConducted + totalNoAttendance + totalPending;
     const percentage = calculatePercentage(totalAttended, totalConducted);
 
     const advice = calculateStaticAdvice(totalAttended, totalConducted, targetPct);
@@ -364,6 +380,9 @@ export default function AttendanceCalculator() {
       totalConducted,
       totalAttended,
       totalMissed,
+      totalNoAttendance,
+      totalPending,
+      totalSlots,
       percentage,
       canSkip: advice.canSkip,
       mustAttend: advice.classesNeeded,
@@ -371,7 +390,7 @@ export default function AttendanceCalculator() {
       adviceText: advice.adviceText,
       calendarProjection,
     };
-  }, [subjects, targetPct, futureSlots]);
+  }, [subjects, manualNoAttendance, erpPendingCount, targetPct, futureSlots]);
 
   // Color helper based on percentage & target
   const getStatusColor = (pct, target) => {
@@ -396,17 +415,18 @@ export default function AttendanceCalculator() {
     };
   };
 
-  // Interactive +1 attended, +1 missed, and undo simulations
-  const adjustClass = (id, deltaAttended, deltaTotal) => {
+  // Interactive +1 attended, +1 missed, +1 No Attendance, and undo simulations
+  const adjustClass = (id, deltaAttended, deltaTotal, deltaNoAttendance = 0) => {
     const targetSubject = subjects.find((s) => s.id === id);
     if (!targetSubject) return;
 
     const curAtt = Number(targetSubject.attended) || 0;
     const curTot = Number(targetSubject.total ?? targetSubject.conducted) || 0;
+    const curNoAtt = Math.max(0, Number(targetSubject.noAttendance) || 0);
 
     setHistory((h) => ({
       ...h,
-      [id]: [...(h[id] || []), { attended: curAtt, total: curTot }],
+      [id]: [...(h[id] || []), { attended: curAtt, total: curTot, noAttendance: curNoAtt }],
     }));
 
     setSubjects((prev) =>
@@ -414,8 +434,10 @@ export default function AttendanceCalculator() {
         if (s.id !== id) return s;
         const baseAtt = Number(s.attended) || 0;
         const baseTot = Number(s.total ?? s.conducted) || 0;
+        const baseNoAtt = Math.max(0, Number(s.noAttendance) || 0);
         const newAttended = Math.max(0, baseAtt + deltaAttended);
         const newTotal = Math.max(newAttended, baseTot + deltaTotal);
+        const newNoAtt = Math.max(0, baseNoAtt + deltaNoAttendance);
         const newPct = calculatePercentage(newAttended, newTotal);
 
         return {
@@ -423,6 +445,7 @@ export default function AttendanceCalculator() {
           attended: newAttended,
           total: newTotal,
           conducted: newTotal,
+          noAttendance: newNoAtt,
           percentage: newPct,
         };
       })
@@ -448,6 +471,7 @@ export default function AttendanceCalculator() {
           attended: previous.attended,
           total: previous.total,
           conducted: previous.total,
+          noAttendance: Math.max(0, Number(previous.noAttendance) || 0),
           percentage: newPct,
         };
       })
@@ -461,6 +485,7 @@ export default function AttendanceCalculator() {
 
     const attended = Math.max(0, parseInt(subjectForm.attended, 10) || 0);
     const total = Math.max(attended, parseInt(subjectForm.total, 10) || 0);
+    const noAttendance = Math.max(0, parseInt(subjectForm.noAttendance, 10) || 0);
     const percentage = calculatePercentage(attended, total);
 
     if (editingSubjectId) {
@@ -475,6 +500,7 @@ export default function AttendanceCalculator() {
                 attended,
                 total,
                 conducted: total,
+                noAttendance,
                 percentage,
               }
             : s
@@ -490,12 +516,13 @@ export default function AttendanceCalculator() {
         attended,
         total,
         conducted: total,
+        noAttendance,
         percentage,
       };
       setSubjects((prev) => [...prev, newSubject]);
     }
 
-    setSubjectForm({ name: "", code: "", slotType: "Theory", attended: "", total: "" });
+    setSubjectForm({ name: "", code: "", slotType: "Theory", attended: "", total: "", noAttendance: "0" });
     setShowAddSubject(false);
   };
 
@@ -507,6 +534,7 @@ export default function AttendanceCalculator() {
       slotType: subject.slotType || "Theory",
       attended: String(subject.attended),
       total: String(subject.total ?? subject.conducted ?? ""),
+      noAttendance: String(subject.noAttendance || 0),
     });
     setShowAddSubject(true);
   };
@@ -521,9 +549,12 @@ export default function AttendanceCalculator() {
     const rawTot = Number(quickInput.total) || 0;
     const att = Math.max(0, rawAtt);
     const tot = Math.max(att, rawTot);
+    const noAttendance = Math.max(0, Number(quickInput.noAttendance) || 0);
     return {
       att,
       tot,
+      noAttendance,
+      totalSlots: tot + noAttendance,
       isClamped: rawAtt >= 0 && rawTot >= 0 && rawAtt > rawTot,
     };
   }, [quickInput]);
@@ -832,6 +863,9 @@ export default function AttendanceCalculator() {
             </div>
             <p className="att-metric-sub">
               {overall.totalMissed} class{overall.totalMissed === 1 ? "" : "es"} missed so far
+              {overall.totalNoAttendance > 0
+                ? ` • ${overall.totalAttended} / ${overall.totalSlots} total slots (incl. ${overall.totalNoAttendance} NA)`
+                : ""}
             </p>
           </div>
 
@@ -844,6 +878,40 @@ export default function AttendanceCalculator() {
               {overall.canSkip > 0
                 ? "Can skip across subjects while staying above target"
                 : `Must attend next ${overall.mustAttend} classes to reach ${targetPct}%`}
+            </p>
+          </div>
+
+          <div className="att-metric-card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <span className="att-metric-label" style={{ marginBottom: 0 }}>No Attendance (NA)</span>
+              <div className="att-na-stepper">
+                <button
+                  type="button"
+                  className="att-na-step-btn"
+                  aria-label="Decrease No Attendance"
+                  title="Decrease overall No Attendance"
+                  disabled={manualNoAttendance <= 0}
+                  onClick={() => setManualNoAttendance((n) => Math.max(0, n - 1))}
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  className="att-na-step-btn"
+                  aria-label="Increase No Attendance"
+                  title="Add a No Attendance (NA) class from mobile app"
+                  onClick={() => setManualNoAttendance((n) => n + 1)}
+                >
+                  +
+                </button>
+              </div>
+            </div>
+            <div className="att-metric-num" style={{ color: "#3b82f6" }}>
+              {overall.totalNoAttendance} <small>/ {overall.totalSlots} slots</small>
+            </div>
+            <p className="att-metric-sub">
+              Not counted in % ({overall.totalAttended}/{overall.totalConducted} = {overall.percentage.toFixed(2)}%).
+              {overall.totalPending > 0 ? ` Pending: ${overall.totalPending}.` : " Tap + to match DSU app NA count."}
             </p>
           </div>
         </section>
@@ -1044,7 +1112,7 @@ export default function AttendanceCalculator() {
               <div className="att-toolbar-left">
                 <h2>Your Course Breakdown</h2>
                 <span>
-                  Tap <strong>(+1 Attended)</strong> or <strong>(+1 Missed)</strong> to test what-if scenarios live
+                  Tap <strong>(+1 Attended)</strong>, <strong>(+1 Missed)</strong>, or <strong>(+1 No Att.)</strong> to test what-if scenarios live
                 </span>
               </div>
               <div className="att-toolbar-right">
@@ -1052,7 +1120,7 @@ export default function AttendanceCalculator() {
                   className="primary-button att-add-btn"
                   onClick={() => {
                     setEditingSubjectId(null);
-                    setSubjectForm({ name: "", code: "", slotType: "Theory", attended: "", total: "" });
+                    setSubjectForm({ name: "", code: "", slotType: "Theory", attended: "", total: "", noAttendance: "0" });
                     setShowAddSubject(true);
                   }}
                 >
@@ -1129,6 +1197,16 @@ export default function AttendanceCalculator() {
                         />
                       </label>
                     </div>
+                    <label className="field">
+                      <span>No Attendance (NA) — Uncounted in %</span>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="e.g. 0"
+                        value={subjectForm.noAttendance}
+                        onChange={(e) => setSubjectForm({ ...subjectForm, noAttendance: e.target.value })}
+                      />
+                    </label>
                     <div className="att-modal-actions">
                       <button
                         type="button"
@@ -1214,6 +1292,7 @@ export default function AttendanceCalculator() {
                           ) : null}
                           <span className="att-ratio">
                             {att} of {tot} attended
+                            {(sub.noAttendance || 0) > 0 ? ` • ${sub.noAttendance} NA (${tot + (sub.noAttendance || 0)} total)` : ""}
                           </span>
                         </div>
                       </div>
@@ -1270,17 +1349,24 @@ export default function AttendanceCalculator() {
                     <div className="att-quick-actions">
                       <button
                         className="att-btn-plus present"
-                        onClick={() => adjustClass(sub.id, 1, 1)}
-                        title="Simulate attending next class (+1 attended, +1 total)"
+                        onClick={() => adjustClass(sub.id, 1, 1, 0)}
+                        title="Simulate attending next class (+1 attended, +1 conducted)"
                       >
                         +1 Attended
                       </button>
                       <button
                         className="att-btn-plus absent"
-                        onClick={() => adjustClass(sub.id, 0, 1)}
-                        title="Simulate missing next class (+0 attended, +1 total)"
+                        onClick={() => adjustClass(sub.id, 0, 1, 0)}
+                        title="Simulate missing next class (+0 attended, +1 conducted)"
                       >
                         +1 Missed
+                      </button>
+                      <button
+                        className="att-btn-plus na"
+                        onClick={() => adjustClass(sub.id, 0, 0, 1)}
+                        title="Add No Attendance (NA) class — excluded from percentage"
+                      >
+                        +1 No Att.
                       </button>
                       <button
                         className="att-btn-undo"
@@ -1346,6 +1432,17 @@ export default function AttendanceCalculator() {
                     }
                   />
                 </label>
+                <label className="field">
+                  <span>No Attendance (NA)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    value={quickInput.noAttendance}
+                    onChange={(e) =>
+                      setQuickInput({ ...quickInput, noAttendance: e.target.value })
+                    }
+                  />
+                </label>
               </div>
 
               {/* Quick Result Box */}
@@ -1371,6 +1468,11 @@ export default function AttendanceCalculator() {
                   <p style={{ color: getStatusColor(quickAdvice.pct, targetPct).text }}>
                     {quickAdvice.adviceText}
                   </p>
+                  {normalizedQuick.noAttendance > 0 && (
+                    <small style={{ display: "block", marginTop: "4px", color: "var(--muted)", fontWeight: 600 }}>
+                      Total slots: {normalizedQuick.totalSlots} ({normalizedQuick.tot} counted + {normalizedQuick.noAttendance} No Attendance excluded from %)
+                    </small>
+                  )}
                 </div>
               </div>
 
@@ -1416,6 +1518,16 @@ export default function AttendanceCalculator() {
                           </tr>
                         );
                       })}
+                      <tr>
+                        <td>No Attendance (+1 NA)</td>
+                        <td>
+                          {normalizedQuick.att} / {normalizedQuick.tot} ({normalizedQuick.totalSlots + 1} total)
+                        </td>
+                        <td className="font-bold" style={{ color: "#3b82f6" }}>
+                          {quickAdvice.pct.toFixed(1)}%
+                        </td>
+                        <td>ℹ️ Not counted in %</td>
+                      </tr>
                     </tbody>
                   </table>
                 </div>
