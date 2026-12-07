@@ -24,6 +24,8 @@ const TIMETABLE_PATH = '/StudentPanel/TTM_TimeTable/TTM_TimeTable_StudentTimeTab
 const DEFAULT_TIMEOUT_MS = 8000;
 const VERCEL_TOTAL_BUDGET_MS = 8500;
 const LOCAL_TOTAL_BUDGET_MS = 18000;
+const PROXY_FETCH_TIMEOUT_MS = 26000;
+const MAX_REDIRECTS = 5;
 
 let cachedAcademicCalendar = null;
 function loadAcademicCalendar() {
@@ -35,11 +37,13 @@ function loadAcademicCalendar() {
   } catch {
     return {
       academicYear: '2026-2027',
+      currentSemesterType: 'ODD',
       saturdayRule: 'OFF_2ND_4TH',
+      semesterStartDate: '2026-08-17',
       lastWorkingDay: '2026-12-19',
       semesterEndDate: '2026-12-24',
       semesters: {
-        ODD: { lastWorkingDay: '2026-12-19', endDate: '2026-12-24' },
+        ODD: { startDate: '2026-08-17', lastWorkingDay: '2026-12-19', endDate: '2026-12-24' },
       },
       holidays: [],
     };
@@ -84,6 +88,14 @@ export function classifyNetworkError(err) {
     };
   }
 
+  if (err?.errorCode === 'ERP_PARSE_ERROR') {
+    return {
+      statusCode: err?.statusCode >= 400 ? err.statusCode : 502,
+      errorCode: 'ERP_PARSE_ERROR',
+      error: msg || 'Failed to parse attendance data from DSU ERP portal.',
+    };
+  }
+
   return {
     statusCode: err?.statusCode >= 400 ? err.statusCode : 502,
     errorCode: err?.errorCode || 'ERP_PROXY_ERROR',
@@ -95,7 +107,12 @@ function getEffectiveTimeoutMs(options = {}, fallbackMs = DEFAULT_TIMEOUT_MS) {
   const baseTimeout = options.timeoutMs || (isVercelRuntime() ? 7500 : fallbackMs);
   if (options.deadline) {
     const remaining = options.deadline - Date.now();
-    return Math.max(500, Math.min(baseTimeout, remaining));
+    if (remaining <= 0) {
+      const err = new Error('Request deadline exceeded');
+      err.name = 'TimeoutError';
+      throw err;
+    }
+    return Math.max(250, Math.min(baseTimeout, remaining));
   }
   return baseTimeout;
 }
@@ -257,8 +274,8 @@ export async function authenticateDsuErp(username, password, options = {}) {
   let handshakeErr;
   const maxAttempts = isVercelRuntime() ? 1 : 2;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const stepTimeout = getEffectiveTimeoutMs(options);
     try {
+      const stepTimeout = getEffectiveTimeoutMs(options);
       getRes = await fetch(loginUrl, {
         method: 'GET',
         headers: COMMON_HEADERS,
@@ -425,42 +442,113 @@ export async function authenticateDsuErp(username, password, options = {}) {
   };
 }
 
-/**
- * Step 3: Fetch attendance HTML using authenticated session cookies.
- */
-export async function fetchAttendanceHtml(cookieHeader, options = {}) {
-  const timeoutMs = getEffectiveTimeoutMs(options);
-  const baseUrl = options.baseUrl || getDsuErpBase();
-  const attUrl = `${baseUrl}${ATTENDANCE_PATH}`;
+async function fetchWithSessionRedirects(startUrl, cookieHeader, refererUrl, baseUrl, options = {}) {
+  let cookieState = mergeCookieMaps({ cookieHeader });
+  let currentUrl = startUrl;
+  let currentReferer = refererUrl;
+  const baseOrigin = new URL(baseUrl).origin;
 
-  const attRes = await fetch(attUrl, {
-    method: 'GET',
-    headers: {
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const headers = {
       ...COMMON_HEADERS,
-      'Cookie': cookieHeader,
-      'Referer': `${baseUrl}/StudentPanel/StudentDashboard.aspx`,
-    },
-    redirect: 'manual',
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+      ...(cookieState.cookieHeader ? { Cookie: cookieState.cookieHeader } : {}),
+      Referer: currentReferer,
+    };
 
-  if (attRes.status === 301 || attRes.status === 302 || attRes.status === 303) {
-    const loc = attRes.headers.get('Location') || attRes.headers.get('location') || '';
-    if (loc.toLowerCase().includes('login.aspx') || !attRes.ok) {
+    const res = await fetch(currentUrl, {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(getEffectiveTimeoutMs(options)),
+    });
+
+    cookieState = mergeCookieMaps(cookieState, parseCookies(res));
+
+    if (res.status === 401 || res.status === 403) {
       const err = new Error('ERP session expired or unauthorized');
       err.statusCode = 401;
       err.errorCode = 'SESSION_EXPIRED';
       throw err;
     }
+
+    if (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308) {
+      const loc = res.headers.get('Location') || res.headers.get('location') || '';
+      if (!loc) {
+        const err = new Error('ERP portal returned redirect without Location header');
+        err.statusCode = 502;
+        err.errorCode = 'ERP_UNREACHABLE';
+        throw err;
+      }
+
+      let nextUrl;
+      try {
+        nextUrl = new URL(loc, currentUrl);
+      } catch {
+        const err = new Error('ERP portal returned invalid redirect URL');
+        err.statusCode = 502;
+        err.errorCode = 'ERP_UNREACHABLE';
+        throw err;
+      }
+
+      if (nextUrl.origin !== baseOrigin) {
+        const err = new Error('Unexpected cross-origin redirect from DSU ERP portal');
+        err.statusCode = 502;
+        err.errorCode = 'ERP_UNREACHABLE';
+        throw err;
+      }
+
+      if (nextUrl.pathname.toLowerCase().includes('login.aspx') || loc.toLowerCase().includes('login.aspx')) {
+        const err = new Error('ERP session expired or unauthorized');
+        err.statusCode = 401;
+        err.errorCode = 'SESSION_EXPIRED';
+        throw err;
+      }
+
+      if (hop === MAX_REDIRECTS) {
+        const err = new Error('Too many redirects from DSU ERP portal');
+        err.statusCode = 502;
+        err.errorCode = 'ERP_UNREACHABLE';
+        throw err;
+      }
+
+      currentReferer = currentUrl;
+      currentUrl = nextUrl.toString();
+      continue;
+    }
+
+    if (!res.ok) {
+      const err = new Error(`ERP fetch failed with status ${res.status}`);
+      err.statusCode = res.status >= 500 ? 502 : res.status;
+      err.errorCode = res.status >= 500 ? 'ERP_UNREACHABLE' : 'ERP_PROXY_ERROR';
+      throw err;
+    }
+
+    return {
+      res,
+      finalUrl: currentUrl,
+      cookieHeader: cookieState.cookieHeader,
+    };
   }
 
-  if (!attRes.ok) {
-    const err = new Error(`Attendance fetch failed with status ${attRes.status}`);
-    err.statusCode = attRes.status >= 500 ? 502 : attRes.status;
-    err.errorCode = attRes.status >= 500 ? 'ERP_UNREACHABLE' : 'ERP_PROXY_ERROR';
-    throw err;
-  }
+  const err = new Error('Too many redirects from DSU ERP portal');
+  err.statusCode = 502;
+  err.errorCode = 'ERP_UNREACHABLE';
+  throw err;
+}
 
+/**
+ * Step 3: Fetch attendance HTML using authenticated session cookies.
+ */
+export async function fetchAttendanceHtml(cookieHeader, options = {}) {
+  const baseUrl = options.baseUrl || getDsuErpBase();
+  const attUrl = `${baseUrl}${ATTENDANCE_PATH}`;
+  const { res: attRes } = await fetchWithSessionRedirects(
+    attUrl,
+    cookieHeader,
+    `${baseUrl}/StudentPanel/StudentDashboard.aspx`,
+    baseUrl,
+    options
+  );
   return await attRes.text();
 }
 
@@ -585,36 +673,16 @@ function analyzeMonFriWeek(html) {
  * Step 4: Fetch student timetable HTML from DSU ERP portal.
  */
 export async function fetchTimeTableHtml(cookieHeader, options = {}) {
-  const timeoutMs = getEffectiveTimeoutMs(options);
   const baseUrl = options.baseUrl || getDsuErpBase();
   const ttUrl = `${baseUrl}${TIMETABLE_PATH}`;
 
-  const ttRes = await fetch(ttUrl, {
-    method: 'GET',
-    headers: {
-      ...COMMON_HEADERS,
-      'Cookie': cookieHeader,
-      'Referer': `${baseUrl}/StudentPanel/StudentDashboard.aspx`,
-    },
-    redirect: 'manual',
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-
-  if (ttRes.status === 301 || ttRes.status === 302 || ttRes.status === 303) {
-    const loc = ttRes.headers.get('Location') || ttRes.headers.get('location') || '';
-    if (loc.toLowerCase().includes('login.aspx') || !ttRes.ok) {
-      const err = new Error('ERP session expired or unauthorized');
-      err.statusCode = 401;
-      err.errorCode = 'SESSION_EXPIRED';
-      throw err;
-    }
-  }
-
-  if (!ttRes.ok) {
-    const err = new Error(`Timetable fetch failed with status ${ttRes.status}`);
-    err.statusCode = ttRes.status >= 500 ? 502 : ttRes.status;
-    throw err;
-  }
+  const { res: ttRes, finalUrl, cookieHeader: activeCookieHeader } = await fetchWithSessionRedirects(
+    ttUrl,
+    cookieHeader,
+    `${baseUrl}/StudentPanel/StudentDashboard.aspx`,
+    baseUrl,
+    options
+  );
 
   const initialHtml = await ttRes.text();
   const initialAnalysis = analyzeMonFriWeek(initialHtml);
@@ -658,20 +726,20 @@ export async function fetchTimeTableHtml(cookieHeader, options = {}) {
         params.set('__EVENTVALIDATION', ev);
         params.set('ctl00$cphPageContent$dtpTimeTableAsOn', dateStr);
 
-        const postRes = await fetch(ttUrl, {
+        const postRes = await fetch(finalUrl, {
           method: 'POST',
           headers: {
             ...COMMON_HEADERS,
-            'Cookie': cookieHeader,
+            ...(activeCookieHeader ? { Cookie: activeCookieHeader } : {}),
             'Content-Type': 'application/x-www-form-urlencoded',
-            'Referer': ttUrl,
+            'Referer': finalUrl,
           },
           body: params.toString(),
           redirect: 'manual',
           signal: AbortSignal.timeout(getEffectiveTimeoutMs(options)),
         });
 
-        if (postRes.status === 301 || postRes.status === 302 || postRes.status === 303) {
+        if (postRes.status === 301 || postRes.status === 302 || postRes.status === 303 || postRes.status === 307 || postRes.status === 308) {
           break;
         }
         if (!postRes.ok) continue;
@@ -688,8 +756,10 @@ export async function fetchTimeTableHtml(cookieHeader, options = {}) {
           bestScore = analysis.monFriClassCount;
           bestHtml = postHtml;
         }
-      } catch {
-        // Ignore transient probe failure and continue/fallback
+      } catch (postErr) {
+        if (postErr?.name === 'TimeoutError' || (options.deadline && options.deadline - Date.now() < 1500)) {
+          break;
+        }
       }
     }
 
@@ -836,9 +906,10 @@ export function parseTimeTableHtml(html, options = {}) {
   }
 
   const cal = options.academicCalendar || loadAcademicCalendar();
-  const semOdd = cal?.semesters?.ODD || {};
-  const lastWorkingDay = semOdd.lastWorkingDay || cal?.lastWorkingDay || '2026-12-19';
-  const semesterEndDate = semOdd.endDate || cal?.semesterEndDate || '2026-12-24';
+  const semType = options.semesterType || cal?.currentSemesterType || 'ODD';
+  const activeSem = cal?.semesters?.[semType] || cal?.semesters?.ODD || {};
+  const lastWorkingDay = activeSem.lastWorkingDay || cal?.lastWorkingDay || '2026-12-19';
+  const semesterEndDate = activeSem.endDate || cal?.semesterEndDate || '2026-12-24';
 
   const approxRemainingClasses = computeRemainingClasses({
     timetableByDay: scheduleByDay,
@@ -855,9 +926,22 @@ export function parseTimeTableHtml(html, options = {}) {
     weeklyHoursByDay,
     totalWeeklyClasses,
     approxRemainingClasses,
+    semesterType: semType,
     lastWorkingDay,
     semesterEndDate,
     academicYear: cal?.academicYear || '2026-2027',
+  };
+}
+
+function getActiveSemesterInfo(options = {}) {
+  const cal = options.academicCalendar || loadAcademicCalendar();
+  const type = options.semesterType || cal?.currentSemesterType || 'ODD';
+  const activeSem = cal?.semesters?.[type] || cal?.semesters?.ODD || {};
+  return {
+    type,
+    startDate: activeSem.startDate || cal?.semesterStartDate || '2026-08-17',
+    lastWorkingDay: activeSem.lastWorkingDay || cal?.lastWorkingDay || '2026-12-19',
+    endDate: activeSem.endDate || cal?.semesterEndDate || '2026-12-24',
   };
 }
 
@@ -865,6 +949,28 @@ export function parseTimeTableHtml(html, options = {}) {
  * Parse student name, overall attendance, and enrolled subjects from HTML.
  */
 export function parseAttendanceHtml(html, usn) {
+  const tableMatch = typeof html === 'string' ? html.match(/id=["']tblAttendance["']/i) : null;
+  if (!tableMatch) {
+    const isLoginPage = typeof html === 'string' &&
+      /id=["']txtUsername["']/i.test(html) &&
+      /id=["']txtPassword["']/i.test(html);
+    if (isLoginPage) {
+      const err = new Error('ERP session expired or unauthorized');
+      err.statusCode = 401;
+      err.errorCode = 'SESSION_EXPIRED';
+      throw err;
+    }
+    const isMaintenance = typeof html === 'string' && /under\s+maintenance/i.test(html);
+    const err = new Error(
+      isMaintenance
+        ? 'DSU ERP portal (ums.mydsi.org) is currently under scheduled maintenance. Please try again shortly.'
+        : 'DSU ERP did not return the attendance table (#tblAttendance). The portal may be under maintenance or returned an unexpected page.'
+    );
+    err.statusCode = 502;
+    err.errorCode = 'ERP_PARSE_ERROR';
+    throw err;
+  }
+
   // Extract student full name from #ctl00_lblCurrentUsername
   const nameMatch = html.match(/id=["']ctl00_lblCurrentUsername["'][^>]*>([^<]+)<\/span>/i) ||
                     html.match(/<span[^>]*id=["']ctl00_lblCurrentUsername["'][^>]*>([^<]+)<\/span>/i);
@@ -874,115 +980,139 @@ export function parseAttendanceHtml(html, usn) {
   let overall = { conducted: 0, attended: 0, absent: 0, noAttendance: 0, pending: 0, totalSlots: 0, percentage: 0 };
   let headerMap = null;
 
-  const tableIdx = html.indexOf('id="tblAttendance"');
-  if (tableIdx !== -1) {
-    const tableEnd = html.indexOf('</table>', tableIdx);
-    const tableHtml = tableEnd !== -1 ? html.substring(tableIdx, tableEnd + 8) : html.substring(tableIdx);
-    const rowRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
-    let rowMatch;
+  const tableIdx = tableMatch.index;
+  const tableEndMatch = html.slice(tableIdx).match(/<\/table>/i);
+  const tableHtml = tableEndMatch
+    ? html.slice(tableIdx, tableIdx + tableEndMatch.index + 8)
+    : html.slice(tableIdx);
+  const rowRegex = /<tr[^>]*>([\s\S]*?)<\/tr>/gi;
+  let rowMatch;
 
-    while ((rowMatch = rowRegex.exec(tableHtml)) !== null) {
-      const rowContent = rowMatch[1];
-      const cellRegex = /<t[dh]([^>]*)>([\s\S]*?)<\/t[dh]>/gi;
-      let cellMatch;
-      const cells = [];
-      while ((cellMatch = cellRegex.exec(rowContent)) !== null) {
-        cells.push(decodeHtmlEntities(cellMatch[2].replace(/<[^>]+>/g, '').trim()));
+  while ((rowMatch = rowRegex.exec(tableHtml)) !== null) {
+    const rowContent = rowMatch[1];
+    const cellRegex = /<t[dh]([^>]*)>([\s\S]*?)<\/t[dh]>/gi;
+    let cellMatch;
+    const cells = [];
+    while ((cellMatch = cellRegex.exec(rowContent)) !== null) {
+      cells.push(decodeHtmlEntities(cellMatch[2].replace(/<[^>]+>/g, '').trim()));
+    }
+
+    if (cells.length < 5) continue;
+
+    // Header row detection & dynamic column mapping (supports optional No Attendance / Pending columns)
+    const isHeaderRow =
+      /^(sr\.?|s\.?\s*no\.?)$/i.test(cells[0]) ||
+      cells.some((c) => /slot\s*type/i.test(c)) ||
+      (cells.some((c) => /conducted/i.test(c)) && cells.some((c) => /present|attended/i.test(c)));
+
+    if (isHeaderRow) {
+      const findCol = (re) => {
+        const idx = cells.findIndex((c) => re.test(c));
+        return idx !== -1 ? idx : null;
+      };
+      headerMap = {
+        slotType: findCol(/slot\s*type/i) ?? 1,
+        course: findCol(/course|subject/i) ?? 2,
+        conducted: findCol(/conducted/i) ?? findCol(/total/i) ?? 3,
+        present: findCol(/present|attended/i) ?? 4,
+        absent: findCol(/absent/i) ?? 5,
+        noAttendance: findCol(/no\s*att(?:endance|\.)?|^n\/?a$|not\s*marked/i),
+        pending: findCol(/pending/i),
+        percentage: findCol(/%|percentage/i) ?? findCol(/^att(?:endance)?(?:\s*%)?$/i) ?? (cells.length - 1),
+        columnCount: cells.length,
+      };
+      continue;
+    }
+
+    // Summary Total row check
+    const totalCellIdx = cells.slice(0, 3).findIndex((c) => /^total\b/i.test(c));
+    const isTotalRow = totalCellIdx !== -1 && (totalCellIdx <= 1 || (!cells[0] && !cells[1]));
+
+    if (isTotalRow) {
+      let condVal;
+      let attended;
+      let absent;
+      let noAttendance;
+      let pending;
+      let pctCell;
+
+      if (headerMap) {
+        const shift = Math.max(0, (headerMap.columnCount ?? 7) - cells.length);
+        const getVal = (colIdx) => {
+          if (colIdx == null) return 0;
+          const adj = colIdx - shift;
+          return adj > totalCellIdx && adj < cells.length ? (parseInt(cells[adj], 10) || 0) : 0;
+        };
+        condVal = getVal(headerMap.conducted);
+        attended = getVal(headerMap.present);
+        absent = getVal(headerMap.absent);
+        noAttendance = getVal(headerMap.noAttendance);
+        pending = getVal(headerMap.pending);
+        const pctIdx = headerMap.percentage != null ? headerMap.percentage - shift : cells.length - 1;
+        const pctRaw = pctIdx > totalCellIdx && pctIdx < cells.length ? cells[pctIdx] : cells[cells.length - 1];
+        pctCell = pctRaw?.replace('%', '').trim() || '';
+      } else {
+        const firstNumIdx = cells.findIndex((c, idx) => idx > totalCellIdx && /^\d/.test(c.trim()));
+        const tail = firstNumIdx !== -1 ? cells.slice(firstNumIdx) : cells.slice(totalCellIdx + 1);
+        condVal = parseInt(tail[0], 10) || 0;
+        attended = parseInt(tail[1], 10) || 0;
+        absent = parseInt(tail[2], 10) || 0;
+        noAttendance = tail.length >= 5 ? (parseInt(tail[3], 10) || 0) : 0;
+        pending = tail.length >= 6 ? (parseInt(tail[4], 10) || 0) : 0;
+        pctCell = tail[tail.length - 1]?.replace('%', '').trim() || '';
       }
 
-      if (cells.length < 5) continue;
-
-      // Header row detection & dynamic column mapping (supports optional No Attendance / Pending columns)
-      if (cells[0].toLowerCase() === 'sr.' || cells[1]?.toLowerCase().includes('slot type')) {
-        const findCol = (re) => {
-          const idx = cells.findIndex((c) => re.test(c));
-          return idx !== -1 ? idx : null;
-        };
-        headerMap = {
-          slotType: findCol(/slot\s*type/i) ?? 1,
-          course: findCol(/course|subject/i) ?? 2,
-          conducted: findCol(/conducted|total/i) ?? 3,
-          present: findCol(/present|attended/i) ?? 4,
-          absent: findCol(/absent/i) ?? 5,
-          noAttendance: findCol(/no\s*attendance|^na$|not\s*marked/i),
-          pending: findCol(/pending/i),
-          percentage: findCol(/%|percentage|att/i) ?? (cells.length - 1),
-        };
-        continue;
-      }
-
-      // Summary Total row check
-      if (cells[0].toLowerCase().includes('total') || cells[1]?.toLowerCase().includes('total')) {
-        const pctCell = cells[cells.length - 1]?.replace('%', '').trim();
-        const parsedPct = parseFloat(pctCell);
-        const hasExtraCols = headerMap && (headerMap.noAttendance != null || headerMap.pending != null);
-        let condVal;
-        let attended;
-        let absent;
-        let noAttendance = 0;
-        let pending = 0;
-
-        if (!hasExtraCols) {
-          condVal = parseInt(cells[cells.length - 4], 10) || 0;
-          attended = parseInt(cells[cells.length - 3], 10) || 0;
-          absent = parseInt(cells[cells.length - 2], 10) || 0;
-        } else {
-          const shift = headerMap.course ?? 2;
-          const getVal = (colIdx) => (colIdx != null ? parseInt(cells[Math.max(0, colIdx - shift)], 10) || 0 : 0);
-          condVal = getVal(headerMap.conducted);
-          attended = getVal(headerMap.present);
-          absent = getVal(headerMap.absent);
-          noAttendance = getVal(headerMap.noAttendance);
-          pending = getVal(headerMap.pending);
-        }
-
-        const percentage = Number.isFinite(parsedPct)
-          ? parsedPct
-          : (condVal > 0 ? (attended / condVal) * 100 : 0);
-        overall = {
-          conducted: condVal,
-          attended,
-          absent,
-          noAttendance,
-          pending,
-          totalSlots: condVal + noAttendance + pending,
-          percentage: Math.round(percentage * 100) / 100,
-        };
-        continue;
-      }
-
-      // Data row
-      const slotType = cells[headerMap?.slotType ?? 1] || 'Theory';
-      const courseRaw = cells[headerMap?.course ?? 2] || '';
-      const conducted = parseInt(cells[headerMap?.conducted ?? 3], 10) || 0;
-      const attended = parseInt(cells[headerMap?.present ?? 4], 10) || 0;
-      const absent = parseInt(cells[headerMap?.absent ?? 5], 10) || 0;
-      const noAttendance = headerMap?.noAttendance != null ? (parseInt(cells[headerMap.noAttendance], 10) || 0) : 0;
-      const pending = headerMap?.pending != null ? (parseInt(cells[headerMap.pending], 10) || 0) : 0;
-      const pctStr = cells[headerMap?.percentage ?? 6]?.replace('%', '').trim();
-      const parsedPct = parseFloat(pctStr);
-      const pct = Number.isFinite(parsedPct)
+      const parsedPct = parseFloat(pctCell);
+      const percentage = Number.isFinite(parsedPct)
         ? parsedPct
-        : (conducted > 0 ? (attended / conducted) * 100 : 100);
-
-      const delimiterIdx = courseRaw.indexOf(' - ');
-      const code = delimiterIdx !== -1 ? courseRaw.substring(0, delimiterIdx).trim() : '';
-      const name = delimiterIdx !== -1 ? courseRaw.substring(delimiterIdx + 3).trim() : courseRaw;
-
-      subjects.push({
-        id: `${code || 'sub'}_${slotType.toLowerCase()}`,
-        code,
-        name: `${name}${slotType ? ` (${slotType})` : ''}`,
-        baseName: name,
-        slotType,
-        conducted,
+        : (condVal > 0 ? (attended / condVal) * 100 : 0);
+      overall = {
+        conducted: condVal,
         attended,
         absent,
         noAttendance,
         pending,
-        percentage: Math.round(pct * 100) / 100,
-      });
+        totalSlots: condVal + noAttendance + pending,
+        percentage: Math.round(percentage * 100) / 100,
+      };
+      continue;
     }
+
+    // Data row
+    const slotType = cells[headerMap?.slotType ?? 1] || 'Theory';
+    const courseRaw = cells[headerMap?.course ?? 2] || '';
+    const conducted = parseInt(cells[headerMap?.conducted ?? 3], 10) || 0;
+    const attended = parseInt(cells[headerMap?.present ?? 4], 10) || 0;
+    const absent = parseInt(cells[headerMap?.absent ?? 5], 10) || 0;
+    const noAttendance = headerMap
+      ? (headerMap.noAttendance != null ? (parseInt(cells[headerMap.noAttendance], 10) || 0) : 0)
+      : (cells.length >= 8 ? (parseInt(cells[6], 10) || 0) : 0);
+    const pending = headerMap
+      ? (headerMap.pending != null ? (parseInt(cells[headerMap.pending], 10) || 0) : 0)
+      : (cells.length >= 9 ? (parseInt(cells[7], 10) || 0) : 0);
+    const pctStr = cells[headerMap?.percentage ?? (cells.length - 1)]?.replace('%', '').trim();
+    const parsedPct = parseFloat(pctStr);
+    const pct = Number.isFinite(parsedPct)
+      ? parsedPct
+      : (conducted > 0 ? (attended / conducted) * 100 : 100);
+
+    const delimiterIdx = courseRaw.indexOf(' - ');
+    const code = delimiterIdx !== -1 ? courseRaw.substring(0, delimiterIdx).trim() : '';
+    const name = delimiterIdx !== -1 ? courseRaw.substring(delimiterIdx + 3).trim() : courseRaw;
+
+    subjects.push({
+      id: `${code || 'sub'}_${slotType.toLowerCase()}`,
+      code,
+      name: `${name}${slotType ? ` (${slotType})` : ''}`,
+      baseName: name,
+      slotType,
+      conducted,
+      attended,
+      absent,
+      noAttendance,
+      pending,
+      percentage: Math.round(pct * 100) / 100,
+    });
   }
 
   // Fallback for overall calculation if not provided by total row
@@ -1214,19 +1344,23 @@ export default async function handler(req, res) {
     // ── Proxy delegation mode ────────────────────────────────────────────────
     // When DSU_ERP_PROXY_URL is set, forward the validated request to the
     // external proxy (e.g. Railway/Render) that can reach ums.mydsi.org.
-    const proxyUrl = process.env.DSU_ERP_PROXY_URL;
+    const proxyUrl = process.env.DSU_ERP_PROXY_URL?.trim();
+    const proxyToken = process.env.DSU_ERP_PROXY_TOKEN?.trim();
     if (proxyUrl && (isVercelRuntime() || process.env.DSU_USE_PROXY === 'true')) {
       const proxyEndpoint = proxyUrl.replace(/\/+$/, '') + '/api/erp/attendance';
-      const headers = { 'Content-Type': 'application/json' };
-      if (process.env.DSU_ERP_PROXY_TOKEN) {
-        headers['X-Proxy-Token'] = process.env.DSU_ERP_PROXY_TOKEN;
+      const headers = {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      };
+      if (proxyToken) {
+        headers['X-Proxy-Token'] = proxyToken;
       }
       try {
         const proxyRes = await fetch(proxyEndpoint, {
           method: 'POST',
           headers,
           body: JSON.stringify({ username: username.trim(), password }),
-          signal: AbortSignal.timeout(22000),
+          signal: AbortSignal.timeout(PROXY_FETCH_TIMEOUT_MS),
         });
         const rawText = await proxyRes.text();
         let proxyData = null;
@@ -1235,10 +1369,36 @@ export default async function handler(req, res) {
         } catch {
           proxyData = null;
         }
-        if (proxyData && typeof proxyData === 'object') {
+        if (proxyData && typeof proxyData === 'object' && !Array.isArray(proxyData)) {
+          if (
+            proxyData.errorCode === 'UNAUTHORIZED_PROXY' ||
+            (proxyRes.status === 401 &&
+              proxyData.errorCode !== 'INVALID_CREDENTIALS' &&
+              proxyData.errorCode !== 'SESSION_EXPIRED')
+          ) {
+            return sendJsonResponse(res, 502, {
+              success: false,
+              errorCode: 'ERP_PROXY_ERROR',
+              error: 'ERP proxy authentication failed. Please check proxy token configuration.',
+            });
+          }
           return sendJsonResponse(res, proxyRes.status, proxyData);
         }
-        return sendJsonResponse(res, proxyRes.status >= 400 ? proxyRes.status : 502, {
+        if (proxyRes.status === 504) {
+          return sendJsonResponse(res, 504, {
+            success: false,
+            errorCode: 'ERP_TIMEOUT',
+            error: 'DSU ERP proxy timed out while contacting ums.mydsi.org. Please try again.',
+          });
+        }
+        if (proxyRes.status === 400) {
+          return sendJsonResponse(res, 400, {
+            success: false,
+            errorCode: 'VALIDATION_ERROR',
+            error: 'Invalid request sent to DSU ERP proxy.',
+          });
+        }
+        return sendJsonResponse(res, 502, {
           success: false,
           errorCode: 'ERP_PROXY_ERROR',
           error: `ERP proxy returned an invalid response (HTTP ${proxyRes.status}). Please try again in a few seconds.`,
@@ -1278,16 +1438,17 @@ export default async function handler(req, res) {
     const overall = parsed.overall || { conducted: 0, attended: 0, absent: 0, percentage: 0 };
     const subjects = parsed.subjects || [];
 
-    // 3. Fetch weekly timetable (optional only on non-auth 404; propagate session expiry/timeouts if critical)
+    // 3. Fetch weekly timetable (best-effort — never discard valid attendance on timetable failure)
     let timetable = null;
-    try {
-      const ttHtml = await fetchTimeTableHtml(authResult.cookieHeader, { deadline });
-      timetable = parseTimeTableHtml(ttHtml);
-    } catch (ttErr) {
-      if (ttErr?.statusCode === 401 || ttErr?.errorCode === 'SESSION_EXPIRED') {
-        throw ttErr;
+    if (deadline - Date.now() >= 1200) {
+      try {
+        const ttHtml = await fetchTimeTableHtml(authResult.cookieHeader, { deadline });
+        timetable = parseTimeTableHtml(ttHtml);
+      } catch (ttErr) {
+        console.warn('Timetable fetch optional warning:', ttErr?.message || ttErr);
       }
-      console.warn('Timetable fetch optional warning:', ttErr.message);
+    } else {
+      console.warn('Skipping timetable fetch: insufficient remaining deadline budget');
     }
 
     return sendJsonResponse(res, 200, {
@@ -1299,6 +1460,8 @@ export default async function handler(req, res) {
       overall,
       subjects,
       timetable,
+      semester: getActiveSemesterInfo(),
+      fetchedAt: new Date().toISOString(),
     });
   } catch (error) {
     const classified = classifyNetworkError(error);

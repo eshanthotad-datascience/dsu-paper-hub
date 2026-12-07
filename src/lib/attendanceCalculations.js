@@ -11,8 +11,10 @@
  * @returns {number} percentage rounded to 2 decimal places
  */
 export function calculatePercentage(attended, conducted) {
-  const c = Number(conducted) || 0;
-  const a = Number(attended) || 0;
+  const rawC = Number(conducted);
+  const rawA = Number(attended);
+  const c = Number.isFinite(rawC) ? rawC : 0;
+  const a = Number.isFinite(rawA) ? rawA : 0;
   if (c <= 0) return 100.0;
   if (a >= c) return 100.0;
   if (a <= 0) return 0.0;
@@ -20,12 +22,34 @@ export function calculatePercentage(attended, conducted) {
   return Math.min(100.0, Math.max(0.0, Math.round(pct * 100) / 100));
 }
 
+function finiteNonNeg(val) {
+  const num = Number(val);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function normalizeTargetPct(targetPct) {
+  if (
+    targetPct === null ||
+    targetPct === undefined ||
+    (typeof targetPct === 'string' && targetPct.trim() === '')
+  ) {
+    return 75;
+  }
+  const num = Number(targetPct);
+  if (!Number.isFinite(num)) return 75;
+  return Math.min(100, Math.max(0, num));
+}
+
 /**
  * Calculates overall attendance across an array of subjects.
  * Modes: 'weighted' (default, contact-hour based) or 'unweighted' (mean of percentages).
  */
 export function calculateOverallAttendance(subjects = [], mode = 'weighted') {
-  if (!Array.isArray(subjects) || subjects.length === 0) {
+  const validSubjects = Array.isArray(subjects)
+    ? subjects.filter(s => s && typeof s === 'object')
+    : [];
+
+  if (validSubjects.length === 0) {
     return {
       percentage: 100.0,
       totalAttended: 0,
@@ -36,16 +60,31 @@ export function calculateOverallAttendance(subjects = [], mode = 'weighted') {
     };
   }
 
-  const totalAttended = subjects.reduce((sum, s) => sum + (Number(s.attended) || 0), 0);
-  const totalConducted = subjects.reduce((sum, s) => sum + (Number(s.conducted ?? s.total) || 0), 0);
-  const totalNoAttendance = subjects.reduce((sum, s) => sum + Math.max(0, Number(s.noAttendance) || 0), 0);
-  const totalPending = subjects.reduce((sum, s) => sum + Math.max(0, Number(s.pending) || 0), 0);
+  let totalAttended = 0;
+  let totalConducted = 0;
+  let totalNoAttendance = 0;
+  let totalPending = 0;
+
+  for (const s of validSubjects) {
+    const att = finiteNonNeg(s.attended);
+    const cond = Math.max(att, finiteNonNeg(s.conducted ?? s.total));
+    totalAttended += att;
+    totalConducted += cond;
+    totalNoAttendance += finiteNonNeg(s.noAttendance);
+    totalPending += finiteNonNeg(s.pending);
+  }
   const totalSlots = totalConducted + totalNoAttendance + totalPending;
 
   if (mode === 'unweighted') {
-    const valid = subjects.filter(s => (Number(s.conducted ?? s.total) || 0) > 0);
+    const valid = validSubjects
+      .map(s => {
+        const att = finiteNonNeg(s.attended);
+        const cond = Math.max(att, finiteNonNeg(s.conducted ?? s.total));
+        return { att, cond };
+      })
+      .filter(s => s.cond > 0);
     const mean = valid.length > 0
-      ? valid.reduce((sum, s) => sum + calculatePercentage(s.attended, s.conducted ?? s.total), 0) / valid.length
+      ? valid.reduce((sum, s) => sum + calculatePercentage(s.att, s.cond), 0) / valid.length
       : 100.0;
     return {
       percentage: Math.round(mean * 100) / 100,
@@ -78,9 +117,9 @@ export function calculateAggregateAttendance(subjects) {
  * - classesNeeded (x_needed = ceil((T*C - 100*A) / (100 - T))) when current < T
  */
 export function calculateStaticAdvice(attended, conducted, targetPct = 75) {
-  const A = Math.max(0, Number(attended) || 0);
-  const C = Math.max(A, Number(conducted) || 0);
-  const T = Number(targetPct);
+  const A = finiteNonNeg(attended);
+  const C = Math.max(A, finiteNonNeg(conducted));
+  const T = normalizeTargetPct(targetPct);
   const pct = calculatePercentage(A, C);
 
   if (C === 0) {
@@ -94,8 +133,24 @@ export function calculateStaticAdvice(attended, conducted, targetPct = 75) {
     };
   }
 
-  if (pct >= T) {
-    const canSkip = T <= 0 ? Infinity : Math.floor((100 * A - T * C) / T);
+  if (T <= 0) {
+    return {
+      pct,
+      status: 'safe',
+      canSkip: C,
+      classesNeeded: 0,
+      mustAttend: 0,
+      adviceText: 'On track! No minimum attendance target required.'
+    };
+  }
+
+  const meetsTarget = T < 100 ? 100 * A >= T * C : (T === 100 && A >= C);
+
+  if (meetsTarget) {
+    let canSkip = Math.max(0, Math.floor((100 * A - T * C) / T + 1e-9));
+    for (let i = 0; i < 100 && canSkip > 0 && 100 * A < T * (C + canSkip); i++) {
+      canSkip -= 1;
+    }
     if (canSkip > 0) {
       return {
         pct,
@@ -126,7 +181,13 @@ export function calculateStaticAdvice(attended, conducted, targetPct = 75) {
         adviceText: 'Cannot achieve 100% attendance once a class has been missed.'
       };
     }
-    const classesNeeded = Math.ceil((T * C - 100 * A) / (100 - T));
+    let classesNeeded = Math.max(1, Math.ceil((T * C - 100 * A) / (100 - T) - 1e-9));
+    for (let i = 0; i < 100 && classesNeeded > 1 && 100 * (A + classesNeeded - 1) >= T * (C + classesNeeded - 1); i++) {
+      classesNeeded -= 1;
+    }
+    for (let i = 0; i < 100 && 100 * (A + classesNeeded) < T * (C + classesNeeded); i++) {
+      classesNeeded += 1;
+    }
     return {
       pct,
       status: 'danger',
@@ -159,18 +220,20 @@ export function calculateCalendarProjection({
   futureSlots = 0,
   targetPct = 75
 }) {
-  const A = Math.max(0, Number(attended) || 0);
-  const C = Math.max(A, Number(conducted) || 0);
-  const F = Math.max(0, Number(futureSlots) || 0);
-  const T = Number(targetPct);
+  const A = finiteNonNeg(attended);
+  const C = Math.max(A, finiteNonNeg(conducted));
+  const F = finiteNonNeg(futureSlots);
+  const T = normalizeTargetPct(targetPct);
   const currentPct = calculatePercentage(A, C);
+
+  const meetsCurrentTarget = T <= 0
+    ? true
+    : (C === 0 ? T <= 100 : (T < 100 ? 100 * A >= T * C : (T === 100 && A >= C)));
 
   // When no future classes remain
   if (F === 0) {
-    const reachable = currentPct >= T;
-    const staticRes = calculateStaticAdvice(A, C, T);
-    if (!reachable) {
-      const deficit = Math.max(0, Math.ceil((C * T) / 100) - A);
+    if (!meetsCurrentTarget) {
+      const deficit = Math.max(0, Math.ceil((C * T) / 100 - 1e-9) - A);
       return {
         pct: currentPct,
         status: 'cooked',
@@ -202,17 +265,38 @@ export function calculateCalendarProjection({
         mustAttend: 0,
         neededClasses: 0,
         requiredFutureAttendance: 0,
-        canSkip: staticRes.canSkip,
-        allowedFutureAbsences: staticRes.canSkip,
+        canSkip: 0,
+        allowedFutureAbsences: 0,
         adviceText: `Target achieved! Final attendance is ${currentPct}%. Semester complete with no remaining classes.`
       };
     }
   }
 
   const finalConducted = C + F;
-  const reqAttended = Math.ceil((finalConducted * T) / 100.0);
   const maxPossibleAttended = A + F;
   const maxPossiblePct = calculatePercentage(maxPossibleAttended, finalConducted);
+
+  if (T <= 0) {
+    return {
+      pct: currentPct,
+      status: 'safe',
+      isReachable: true,
+      isCooked: false,
+      maxPossiblePct,
+      maxAttainablePct: maxPossiblePct,
+      futureSlots: F,
+      deficit: 0,
+      classesNeeded: 0,
+      mustAttend: 0,
+      neededClasses: 0,
+      requiredFutureAttendance: 0,
+      canSkip: F,
+      allowedFutureAbsences: F,
+      adviceText: `Can skip ${F} of ${F} remaining classes — no minimum attendance target required.`
+    };
+  }
+
+  const reqAttended = Math.ceil((finalConducted * T) / 100.0 - 1e-9);
 
   // Feasibility Check
   if (maxPossibleAttended < reqAttended) {
@@ -241,7 +325,7 @@ export function calculateCalendarProjection({
   const needed = Math.max(0, reqAttended - A);
   const canSkip = Math.max(0, F - needed);
 
-  if (currentPct >= T) {
+  if (meetsCurrentTarget) {
     return {
       pct: currentPct,
       status: canSkip > 0 ? 'safe' : 'tight',
@@ -287,22 +371,36 @@ export function calculateCalendarProjection({
  * Prevents UTC midnight strings ('YYYY-MM-DD') from shifting backward in negative UTC offsets.
  */
 export function parseLocalDate(input) {
-  if (!input) return new Date();
+  if (!input) {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return today;
+  }
   if (input instanceof Date) {
     const d = new Date(input.getTime());
+    if (Number.isNaN(d.getTime())) {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      return today;
+    }
     d.setHours(0, 0, 0, 0);
     return d;
   }
   if (typeof input === 'string') {
-    const parts = input.trim().split('T')[0].split('-');
-    if (parts.length === 3) {
-      const year = parseInt(parts[0], 10);
-      const month = parseInt(parts[1], 10) - 1;
-      const day = parseInt(parts[2], 10);
+    const match = input.trim().match(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/);
+    if (match) {
+      const year = parseInt(match[1], 10);
+      const month = parseInt(match[2], 10) - 1;
+      const day = parseInt(match[3], 10);
       return new Date(year, month, day, 0, 0, 0, 0);
     }
   }
   const d = new Date(input);
+  if (Number.isNaN(d.getTime())) {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return today;
+  }
   d.setHours(0, 0, 0, 0);
   return d;
 }
@@ -323,19 +421,32 @@ export function normalizeCourseTitle(title) {
     .trim();
 }
 
+const LEVEL_TOKENS = new Set([
+  'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X',
+  '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'
+]);
+
 function courseTitlesMatch(titleA, titleB) {
   const a = normalizeCourseTitle(titleA);
   const b = normalizeCourseTitle(titleB);
   if (!a || !b) return false;
   if (a === b) return true;
 
+  const tokensA = new Set(a.split(' ').filter(Boolean));
+  const tokensB = new Set(b.split(' ').filter(Boolean));
+
+  // Prevent distinct Roman numerals (I vs II) or course level numbers (1 vs 2) from matching
+  const levelsA = [...tokensA].filter((t) => LEVEL_TOKENS.has(t));
+  const levelsB = [...tokensB].filter((t) => LEVEL_TOKENS.has(t));
+  if (levelsA.length !== levelsB.length || levelsA.some((t) => !tokensB.has(t))) {
+    return false;
+  }
+
   // Handle minor suffix differences like "INTRODUCTION TO C" vs "INTRODUCTION TO C PROGRAMMING"
-  if (a.length >= 8 && b.length >= 8 && (a.startsWith(b) || b.startsWith(a))) {
+  if (a.length >= 8 && b.length >= 8 && (a === b || a.startsWith(b + ' ') || b.startsWith(a + ' '))) {
     return true;
   }
 
-  const tokensA = new Set(a.split(' ').filter(Boolean));
-  const tokensB = new Set(b.split(' ').filter(Boolean));
   const minSize = Math.min(tokensA.size, tokensB.size);
   if (minSize < 2) return false;
 
@@ -358,6 +469,9 @@ export function matchTimetableHoursForSubject(subject, timetable) {
   const subTitle = subject.baseName || subject.name || '';
   const subSlotType = String(subject.slotType || '').trim().toLowerCase();
   const scheduleByDay = timetable.scheduleByDay;
+  const hasAnySchedule = Boolean(
+    scheduleByDay && typeof scheduleByDay === 'object' && Object.keys(scheduleByDay).length > 0
+  );
 
   if (scheduleByDay && typeof scheduleByDay === 'object') {
     const codeMatchedByDay = {};
@@ -390,7 +504,8 @@ export function matchTimetableHoursForSubject(subject, timetable) {
 
       for (const [day, slots] of Object.entries(courseMatchedByDay)) {
         for (const slot of slots) {
-          const hrs = Number(slot.hours) > 0 ? Number(slot.hours) : 1;
+          const rawHrs = Number(slot.hours);
+          const hrs = Number.isFinite(rawHrs) && rawHrs > 0 ? rawHrs : 1;
           allCourseHours += hrs;
           if (!subSlotType || String(slot.slotType || 'Theory').toLowerCase() === subSlotType) {
             if (!slotTypeFilteredByDay[day]) slotTypeFilteredByDay[day] = [];
@@ -415,10 +530,14 @@ export function matchTimetableHoursForSubject(subject, timetable) {
           matchedBy: hasCodeMatches ? 'code' : 'title',
         };
       }
+
+      // Course matched in scheduleByDay but has 0 hours for the requested subSlotType:
+      // do not fall through to weeklyHoursByCourse (prevents Theory hours bleeding into Practical).
+      return empty;
     }
   }
 
-  // Fallback to pre-aggregated maps if scheduleByDay wasn't provided
+  // Fallback to pre-aggregated maps if scheduleByDay wasn't provided or had no match
   if (subCode) {
     const slotKey = `${subCode}_${subSlotType}`;
     if (subSlotType && timetable.weeklyHoursBySlot?.[slotKey] > 0) {
@@ -428,7 +547,7 @@ export function matchTimetableHoursForSubject(subject, timetable) {
         matchedBy: 'slot_map',
       };
     }
-    if (timetable.weeklyHoursByCourse?.[subCode] > 0) {
+    if (!hasAnySchedule && timetable.weeklyHoursByCourse?.[subCode] > 0) {
       return {
         weeklyHours: timetable.weeklyHoursByCourse[subCode],
         matchedSlotsByDay: {},
@@ -453,7 +572,7 @@ export function computeRemainingClasses({
   semesterEndDate,
   startDate
 } = {}) {
-  if (!semesterEndDate) return 0;
+  if (!semesterEndDate || !timetableByDay || typeof timetableByDay !== 'object') return 0;
 
   const effectiveSaturdayRule = saturdayOffRule || saturdayRule || 'OFF_2ND_4TH';
 
@@ -464,8 +583,14 @@ export function computeRemainingClasses({
 
   if (cur > endDate) return 0;
 
+  const safeHolidays = Array.isArray(holidays) ? holidays : [];
   const holidaySet = new Set(
-    holidays.map(h => (typeof h === 'string' ? h : h.date))
+    safeHolidays
+      .filter(Boolean)
+      .map(h => (typeof h === 'string' ? h : h?.date))
+      .filter(d => typeof d === 'string')
+      .map(d => d.trim())
+      .filter(Boolean)
   );
 
   let futureCount = 0;
@@ -501,15 +626,16 @@ export function computeRemainingClasses({
         for (const slot of dayClasses) {
           if (slot && typeof slot === 'object') {
             if (String(slot.slotType || '').toLowerCase() === 'activity') continue;
-            futureCount += Number(slot.hours) > 0 ? Number(slot.hours) : 1;
-          } else {
+            const rawHrs = Number(slot.hours);
+            futureCount += Number.isFinite(rawHrs) && rawHrs > 0 ? rawHrs : 1;
+          } else if (typeof slot === 'number' && Number.isFinite(slot) && slot > 0) {
+            futureCount += slot;
+          } else if (typeof slot === 'string' && slot.trim()) {
             futureCount += 1;
           }
         }
-      } else if (typeof dayClasses === 'number') {
+      } else if (typeof dayClasses === 'number' && Number.isFinite(dayClasses) && dayClasses > 0) {
         futureCount += dayClasses;
-      } else if (dayClasses !== undefined) {
-        futureCount += 1;
       }
     }
 
