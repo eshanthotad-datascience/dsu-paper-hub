@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 2,
+  "description": "Declarative curriculum schema for the DSU SGPA/CGPA Calculator. Append new branches, years, semesters, cycles, or courses here without editing JS code. Do not store student marks in this file.",
+  "gradeScale": [
+    { "grade": "O",  "label": "Outstanding", "min": 90, "max": 100, "points": 10, "colorKey": "o" },
+    { "grade": "A+", "label": "Excellent",   "min": 80, "max": 89,  "points": 9,  "colorKey": "ap" },
+    { "grade": "A",  "label": "Very Good",   "min": 70, "max": 79,  "points": 8,  "colorKey": "a" },
+    { "grade": "B+", "label": "Good",        "min": 60, "max": 69,  "points": 7,  "colorKey": "bp" },
+    { "grade": "B",  "label": "Above Avg",   "min": 55, "max": 59,  "points": 6,  "colorKey": "b" },
+    { "grade": "C",  "label": "Average",     "min": 50, "max": 54,  "points": 5,  "colorKey": "c" },
+    { "grade": "P",  "label": "Pass",        "min": 40, "max": 49,  "points": 4,  "colorKey": "p" },
+    { "grade": "F",  "label": "Fail",        "min": 0,  "max": 39,  "points": 0,  "colorKey": "f" }
+  ],
+  "excludedStatuses": [
+    { "value": "",   "label": "Regular" },
+    { "value": "AP", "label": "Audit (AP)" },
+    { "value": "AF", "label": "Audit (AF)" },
+    { "value": "IC", "label": "Incomplete (IC)" },
+    { "value": "NE", "label": "Not Eligible (NE)" },
+    { "value": "W",  "label": "Withdrawn (W)" }
+  ],
+  "weightagePresets": [
+    { "id": "20-40-40", "label": "20 MSE + 40 Internals + 40 SEE", "shortLabel": "20 / 40 / 40", "mse": 20, "internals": 40, "see": 40 },
+    { "id": "30-30-40", "label": "30 MSE + 30 Internals + 40 SEE", "shortLabel": "30 / 30 / 40", "mse": 30, "internals": 30, "see": 40 },
+    { "id": "custom",   "label": "Custom split",                   "shortLabel": "Custom",       "mse": 25, "internals": 35, "see": 40 }
+  ],
+  "whatIfScenarios": [
+    { "id": "worst",     "label": "Pass (40%)",   "description": "Fill End Sem with 40% marks",  "seeRatio": 0.40 },
+    { "id": "realistic", "label": "Steady (70%)", "description": "Fill End Sem with 70% marks",  "seeRatio": 0.70 },
+    { "id": "clutch",    "label": "Strong (86%)", "description": "Fill End Sem with 86% marks",  "seeRatio": 0.86 },
+    { "id": "max",       "label": "Full (100%)",  "description": "Fill End Sem with full marks", "seeRatio": 1.00 }
+  ],
+  "defaultComponentMax": {
+    "mseMax": 40,
+    "internalsMax": 40,
+    "seeMax": 80
+  },
+  "defaultSelection": {
+    "branch": "",
+    "year": "",
+    "semester": "",
+    "cycle": ""
+  },
+  "branches": [
+    { "value": "cse-core", "label": "CSE Core",     "shortLabel": "CSE" },
+    { "value": "aiml",     "label": "AIML",         "shortLabel": "AIML" },
+    { "value": "ds",       "label": "Data Science", "shortLabel": "DS" },
+    { "value": "ece",      "label": "ECE",          "shortLabel": "ECE" }
+  ],
+  "years": [
+    { "value": "1", "label": "1st Year" },
+    { "value": "2", "label": "2nd Year" },
+    { "value": "3", "label": "3rd Year" },
+    { "value": "4", "label": "4th Year" }
+  ],
+  "semesters": [
+    { "value": "1", "label": "Sem 1" },
+    { "value": "2", "label": "Sem 2" },
+    { "value": "3", "label": "Sem 3" },
+    { "value": "4", "label": "Sem 4" },
+    { "value": "5", "label": "Sem 5" },
+    { "value": "6", "label": "Sem 6" },
+    { "value": "7", "label": "Sem 7" },
+    { "value": "8", "label": "Sem 8" }
+  ],
+  "cycles": [
+    { "value": "chemistry", "label": "Chemistry", "shortLabel": "Chem" },
+    { "value": "physics",   "label": "Physics",   "shortLabel": "Phy" },
+    { "value": "regular",   "label": "Regular",   "shortLabel": "Reg" }
+  ],
+  "curricula": {
+    "cse-core|1|1|chemistry": {
+      "title": "CSE Core · Sem 1 · Chem",
+      "courses": [
+        { "id": "ladf",   "code": "LADF",   "name": "Linear Algebra and Data Foundations",      "credits": 3, "hasSEE": true },
+        { "id": "chem",   "code": "CHEM",   "name": "Engineering Chemistry for CS Cluster",     "credits": 3, "hasSEE": true },
+        { "id": "eggd",   "code": "EGGD",   "name": "Engineering Graphics & Generative Design", "credits": 3, "hasSEE": true },
+        { "id": "c-prog", "code": "C Prog", "name": "Introduction to C Programming",            "credits": 3, "hasSEE": true },
+        { "id": "hcd",    "code": "HCD",    "name": "Human-Centered Design, Ethics & Values",   "credits": 2, "hasSEE": false, "maxMarks": 100 },
+        { "id": "es",     "code": "ES",     "name": "Environmental Science",                    "credits": 2, "hasSEE": false, "maxMarks": 100 },
+        { "id": "ds",     "code": "DS",     "name": "Design Studio I",                          "credits": 2, "hasSEE": false, "maxMarks": 100 },
+        { "id": "icl",    "code": "ICL",    "name": "Indian Constitution & Law",                "credits": 1, "hasSEE": false, "maxMarks": 50 },
+        { "id": "cts",    "code": "CTS",    "name": "Cognitive & Technical Skills - I",         "credits": 1, "hasSEE": false, "maxMarks": 100 }
+      ]
+    }
+  }
+}
