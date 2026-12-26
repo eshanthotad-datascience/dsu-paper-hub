@@ -826,14 +826,26 @@ export default function GpaCalculator() {
 
   const updateSubject = (id, patch, options = {}) => {
     const updated = subjects.map((sub) => (sub.id === id ? { ...sub, ...patch } : sub));
-    const shouldSync = options.syncTarget !== false;
-    commitSubjects(updated, id, targetSgpa, targetStrategy, shouldSync ? targetEnabled : false, weightage);
-    if (!shouldSync) {
+    if (options.syncTarget === false) {
       setState((prev) => ({
         ...prev,
         subjectsByKey: { ...prev.subjectsByKey, [currentKey]: updated },
       }));
+      registerRowFeedback(updated, id, weightage);
+      return;
     }
+    commitSubjects(updated, id, targetSgpa, targetStrategy, targetEnabled, weightage);
+  };
+
+  const setAllInternalEntryMode = (nextMode) => {
+    const updated = subjects.map((sub) =>
+      sub.hasSEE ? { ...sub, internalEntryMode: nextMode } : sub
+    );
+    setState((prev) => ({
+      ...prev,
+      subjectsByKey: { ...prev.subjectsByKey, [currentKey]: updated },
+    }));
+    showToast(nextMode === "combined" ? "Switched all SEE courses to Combined /60" : "Switched all SEE courses to MSE + CIA");
   };
 
   const handleTargetToggle = (nextEnabled) => {
@@ -1492,6 +1504,34 @@ export default function GpaCalculator() {
                 </section>
               ) : (
                 <section className="gpa-list">
+                  {subjects.some((s) => s.hasSEE && !s.isAudit && !s.excludedGrade && s.entryMode !== "grade") && (() => {
+                    const seeList = subjects.filter((s) => s.hasSEE && !s.isAudit && !s.excludedGrade && s.entryMode !== "grade");
+                    const allCombined = seeList.length > 0 && seeList.every((s) => s.internalEntryMode === "combined");
+                    const allSeparate = seeList.length > 0 && seeList.every((s) => s.internalEntryMode !== "combined");
+                    return (
+                      <div className="gpa-list-toolbar">
+                        <div className="gpa-entry-toggle" role="group" aria-label="Global internal marks entry mode">
+                          <button
+                            type="button"
+                            className={allSeparate ? "active" : ""}
+                            onClick={() => setAllInternalEntryMode("separate")}
+                          >
+                            MSE + CIA
+                          </button>
+                          <button
+                            type="button"
+                            className={allCombined ? "active" : ""}
+                            onClick={() => setAllInternalEntryMode("combined")}
+                          >
+                            Combined /60
+                          </button>
+                        </div>
+                        <span className="gpa-toolbar-hint">
+                          Pick a <strong>Target Grade (O, A+, A…)</strong> on any course to plan SEE &amp; modules
+                        </span>
+                      </div>
+                    );
+                  })()}
                   {subjects.map((sub) => {
                     const outcome = sgpaResult.outcomes[sub.id];
                     if (!outcome) return null;
@@ -1587,6 +1627,27 @@ export default function GpaCalculator() {
                               )}
                               {outcome.excluded && <span className="gpa-tag warn">{outcome.excludedLabel}</span>}
                               {targetAlloc?.locked && <span className="gpa-tag locked">Pinned</span>}
+                              {isComponentMode && (
+                                <select
+                                  className={sub.targetGrade ? "gpa-target-inline active" : "gpa-target-inline"}
+                                  aria-label={`Target grade for ${sub.name}`}
+                                  value={sub.targetGrade || ""}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => {
+                                    e.stopPropagation();
+                                    const nextGrade = e.target.value;
+                                    updateSubject(sub.id, { targetGrade: nextGrade }, { syncTarget: false });
+                                    if (nextGrade) setExpandedCard({ id: sub.id, mode: "summary" });
+                                  }}
+                                >
+                                  <option value="">Target Grade…</option>
+                                  {TARGET_GRADE_BANDS.map((band) => (
+                                    <option key={band.grade} value={band.grade}>
+                                      Target: {band.grade} ({band.points})
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
                             </div>
                           </div>
 
@@ -1851,57 +1912,89 @@ export default function GpaCalculator() {
                             {/* EaseGPA: Target Grade & Min. Modules to Study */}
                             {isComponentMode && (
                               <div className="gpa-module-planner">
-                                <div className="gpa-module-head">
-                                  <span className="gpa-module-title">
-                                    <BookOpen size={13} /> Target Grade &amp; Min. Modules
-                                  </span>
-                                  <div className="gpa-grade-pills" role="group" aria-label={`Target grade for ${sub.name}`}>
-                                    {TARGET_GRADE_BANDS.map((band) => (
-                                      <button
-                                        key={band.grade}
-                                        type="button"
-                                        className={sub.targetGrade === band.grade ? "active" : ""}
-                                        onClick={() =>
-                                          updateSubject(
-                                            sub.id,
-                                            { targetGrade: sub.targetGrade === band.grade ? "" : band.grade },
-                                            { syncTarget: false }
-                                          )
-                                        }
-                                      >
-                                        {band.grade}
-                                      </button>
-                                    ))}
-                                  </div>
+                                <div className="gpa-internal-summary-bar">
+                                  <span>Internal Marks</span>
+                                  <strong>
+                                    {outcome.component?.fixedContrib ? round2(outcome.component.fixedContrib) : 0} / {combinedMax}
+                                  </strong>
                                 </div>
 
+                                <label className="gpa-target-grade-field">
+                                  <span className="gpa-module-title">
+                                    <BookOpen size={13} /> Target Grade
+                                  </span>
+                                  <select
+                                    className="gpa-target-grade-select"
+                                    aria-label={`Select target grade for ${sub.name}`}
+                                    value={sub.targetGrade || ""}
+                                    onChange={(e) =>
+                                      updateSubject(sub.id, { targetGrade: e.target.value }, { syncTarget: false })
+                                    }
+                                  >
+                                    <option value="">Choose target grade (O, A+, A…)</option>
+                                    {TARGET_GRADE_BANDS.map((band) => (
+                                      <option key={band.grade} value={band.grade}>
+                                        {band.grade} — {band.points} grade points (≥ {band.min} marks)
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+
                                 {modulePlan && (
-                                  <div className={`gpa-module-body ${modulePlan.alreadySecured ? "ok" : modulePlan.reachable ? "info" : "warn"}`}>
-                                    <div className="gpa-module-stats">
+                                  <div className={`gpa-module-card ${modulePlan.alreadySecured ? "ok" : modulePlan.reachable ? "info" : "warn"}`}>
+                                    <div className="gpa-module-kpis">
+                                      <div className="gpa-mod-kpi">
+                                        <span>Scaled down</span>
+                                        <strong>
+                                          {modulePlan.seeNeededScaled}<small>/{modulePlan.seeScale}</small>
+                                        </strong>
+                                      </div>
+                                      <div className="gpa-mod-kpi">
+                                        <span>Target Marks</span>
+                                        <strong>
+                                          {modulePlan.seeActual}<small>/{modulePlan.seeMax}</small>
+                                        </strong>
+                                      </div>
+                                      <div className="gpa-mod-kpi accent">
+                                        <span>Per Module</span>
+                                        <strong>
+                                          {modulePlan.perModule}<small>/{modulePlan.marksPerModule}</small>
+                                        </strong>
+                                      </div>
+                                    </div>
+
+                                    <div className={`gpa-min-modules-bar ${modulePlan.alreadySecured ? "ok" : modulePlan.reachable ? "info" : "warn"}`}>
                                       {modulePlan.alreadySecured ? (
-                                        <span><strong>{modulePlan.grade}</strong> already secured from internals ({modulePlan.internalContrib.toFixed(1)}/{modulePlan.internalMax})!</span>
+                                        <>
+                                          <span>{modulePlan.grade} Secured from Internals</span>
+                                          <strong>{modulePlan.internalContrib.toFixed(1)} / {modulePlan.internalMax}</strong>
+                                        </>
                                       ) : !modulePlan.reachable ? (
-                                        <span><strong>{modulePlan.grade}</strong> unreachable even with {modulePlan.seeMax}/{modulePlan.seeMax} in SEE.</span>
+                                        <>
+                                          <span>{modulePlan.grade} Unreachable (max {modulePlan.seeMax}/{modulePlan.seeMax} SEE)</span>
+                                          <strong>0 left</strong>
+                                        </>
                                       ) : (
-                                        <span>
-                                          Need <strong>{modulePlan.seeActual}/{modulePlan.seeMax}</strong> in SEE ({modulePlan.seeNeededScaled.toFixed(1)}/{modulePlan.seeScale} scaled) · ~<strong>{modulePlan.perModule}</strong>/module · Min <strong>{modulePlan.minModules}</strong> of {modulePlan.modules} modules
-                                        </span>
+                                        <>
+                                          <span>Min. Modules to Study</span>
+                                          <strong>{modulePlan.minModules} of {modulePlan.modules}</strong>
+                                        </>
                                       )}
                                     </div>
-                                    <div className="gpa-module-strip">
+
+                                    <div className="gpa-module-grid">
                                       {modulePlan.moduleList.map((m) => (
-                                        <span
+                                        <div
                                           key={m.label}
-                                          className={`gpa-mod-pill ${m.required ? "req" : m.skipped ? "skip" : ""}`}
-                                          title={
-                                            m.required
-                                              ? `${m.label}${m.isMsePrep ? " (MSE prep)" : ""}: target ${m.marksTarget}/${modulePlan.marksPerModule}`
-                                              : `${m.label}: can skip`
-                                          }
+                                          className={`gpa-mod-card ${m.isMsePrep && m.required ? "mse" : m.required ? "req" : m.skipped ? "skip" : ""}`}
                                         >
-                                          {m.label}
-                                          {m.isMsePrep && <small>MSE</small>}
-                                        </span>
+                                          <strong className="gpa-mod-name">{m.label}</strong>
+                                          <span className="gpa-mod-mark">
+                                            {modulePlan.alreadySecured ? "0" : modulePlan.perModule}/{modulePlan.marksPerModule}
+                                          </span>
+                                          {m.isMsePrep && m.required && <small className="gpa-mod-tag">MSE prep</small>}
+                                          {m.skipped && <small className="gpa-mod-tag skip">skip</small>}
+                                        </div>
                                       ))}
                                     </div>
                                   </div>
