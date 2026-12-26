@@ -4,6 +4,7 @@ import { getPaperLinks, getPapers } from "./lib/getpaper";
 import { isSupabaseConfigured, supabase } from "./lib/supabase";
 import { prepareUploadFiles, uploadPapers } from "./lib/uploadPapers";
 import AttendanceCalculator from "./components/AttendanceCalculator";
+import GpaCalculator from "./components/GpaCalculator";
 import "./App.css";
 
 const years = [
@@ -54,13 +55,10 @@ export default function App() {
   const [uploadStatus, setUploadStatus] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
   const [visibleCount, setVisibleCount] = useState(36);
-  const [gpaNoticeOpen, setGpaNoticeOpen] = useState(false);
-  const gpaNoticeTimeoutRef = useRef(null);
 
   useEffect(() => {
     return () => {
       if (discordTimeoutRef.current) window.clearTimeout(discordTimeoutRef.current);
-      if (gpaNoticeTimeoutRef.current) window.clearTimeout(gpaNoticeTimeoutRef.current);
     };
   }, []);
 
@@ -310,13 +308,10 @@ export default function App() {
     setPage("attendance");
     setShowIntro(false);
   };
-  const handleGpaUnderConstruction = () => {
-    setGpaNoticeOpen(true);
-    if (gpaNoticeTimeoutRef.current) window.clearTimeout(gpaNoticeTimeoutRef.current);
-    gpaNoticeTimeoutRef.current = window.setTimeout(() => {
-      setGpaNoticeOpen(false);
-      gpaNoticeTimeoutRef.current = null;
-    }, 2200);
+  const goToGpa = () => {
+    introVideo.current?.pause();
+    setPage("gpa");
+    setShowIntro(false);
   };
   const copyDiscord = async () => {
     const handle = "__eshxxn.";
@@ -368,17 +363,7 @@ export default function App() {
       <div className="intro-actions">
         <button className="intro-enter" onClick={leaveIntro}>Enter DSU Hub <ArrowRight size={18} /></button>
         <button className="intro-attendance" onClick={goToAttendance}><Calculator size={18} /> Attendance Calculator</button>
-        <span className={`under-construction-wrap intro ${gpaNoticeOpen ? "is-open" : ""}`}>
-          <button
-            type="button"
-            className="intro-attendance under-construction-btn"
-            aria-disabled="true"
-            onClick={handleGpaUnderConstruction}
-          >
-            <GraduationCap size={18} /> SGPA / CGPA
-          </button>
-          <span className="under-construction-tooltip" role="status">Under Construction</span>
-        </span>
+        <button className="intro-attendance" onClick={goToGpa}><GraduationCap size={18} /> SGPA / CGPA</button>
         <button className="intro-sound" onClick={toggleIntroSound}>{soundEnabled ? <VolumeX size={18} /> : <Volume2 size={18} />}{soundEnabled ? "Mute sound" : "Enable sound"}</button>
       </div>
       <div className="intro-socials">
@@ -392,7 +377,7 @@ export default function App() {
   </main>;
 
   return <div className={`app-shell ${theme === "dark" ? "dark-theme" : ""}`}>
-    <header className="site-header"><button className="brand" onClick={() => setPage("browse")}><span className="brand-icon"><BookOpen size={20} /></span>DSU Hub</button><nav><button className="theme-button" onClick={() => setTheme((current) => current === "light" ? "dark" : "light")} aria-label="Change colour theme">{theme === "light" ? <Moon size={18} /> : <Sun size={18} />}</button><button className={page === "browse" ? "nav-link active" : "nav-link"} onClick={() => setPage("browse")}>Browse papers</button><button className={page === "attendance" ? "nav-link active" : "nav-link"} onClick={() => setPage("attendance")}>Attendance</button><span className={`under-construction-wrap nav ${gpaNoticeOpen ? "is-open" : ""}`}><button type="button" className="nav-link under-construction-btn" aria-disabled="true" onClick={handleGpaUnderConstruction}>SGPA / CGPA</button><span className="under-construction-tooltip" role="status">Under Construction</span></span><button className={page === "upload" ? "nav-link active" : "nav-link"} onClick={() => setPage("upload")}>Upload</button></nav></header>
+    <header className="site-header"><button className="brand" onClick={() => setPage("browse")}><span className="brand-icon"><BookOpen size={20} /></span>DSU Hub</button><nav><button className="theme-button" onClick={() => setTheme((current) => current === "light" ? "dark" : "light")} aria-label="Change colour theme">{theme === "light" ? <Moon size={18} /> : <Sun size={18} />}</button><button className={page === "browse" ? "nav-link active" : "nav-link"} onClick={() => setPage("browse")}>Browse papers</button><button className={page === "attendance" ? "nav-link active" : "nav-link"} onClick={() => setPage("attendance")}>Attendance</button><button className={page === "gpa" ? "nav-link active" : "nav-link"} onClick={() => setPage("gpa")}>SGPA / CGPA</button><button className={page === "upload" ? "nav-link active" : "nav-link"} onClick={() => setPage("upload")}>Upload</button></nav></header>
     {page === "browse" && <main>
       <section className="browse-hero"><h1>Find the question papers you need</h1><p>Papers shared by Dayananda Sagar University students. Search,<br />preview and download, no login needed.</p><form className="search-box" onSubmit={handleSearchSubmit}><Search size={21} /><input value={search} onChange={handleSearchChange} placeholder="Search by subject name or code" /><button type="submit">Search</button></form></section>
       <section className="library"><div className="paper-search-title"><div><h2>Search papers</h2><p>Filter by branch, year, semester, exam year, or paper type.</p></div><span>Use the search bar above for subject name, code, year, or branch.</span></div><div className="filter-panel"><SelectField label="Branch" value={filters.branch} onChange={setFilter("branch")}><option value="">All branches</option>{branches.map((branch) => <option key={branch} value={branch}>{branch}</option>)}</SelectField><SelectField label="Year" value={filters.year} onChange={setFilter("year")}><option value="">All years</option>{years.map((y) => <option key={y.value} value={y.value}>{y.label}</option>)}</SelectField><SelectField label="Semester" value={filters.semester} onChange={setFilter("semester")}><option value="">All semesters</option>{semesters.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}</SelectField><SelectField label="Exam Year" value={filters.examYear} onChange={setFilter("examYear")}><option value="">All exam years</option>{examYears.map((ey) => <option key={ey} value={ey}>{ey}</option>)}</SelectField><SelectField label="Paper type" value={filters.type} onChange={setFilter("type")}><option value="">All types</option><option>Mid Semester</option><option>End Semester</option></SelectField><button className="outline-button reset" onClick={resetFilters}>Reset</button></div>
@@ -404,6 +389,9 @@ export default function App() {
     </main>}
     {page === "attendance" && <main>
       <AttendanceCalculator papers={papers} branches={branches} semesters={semesters} />
+    </main>}
+    {page === "gpa" && <main>
+      <GpaCalculator />
     </main>}
     {page === "upload" && <main className="upload-page"><section className="upload-heading"><h1>Share a question paper</h1><p>Help your juniors and classmates. Add the details you know and attach a paper.</p></section><section className="upload-layout"><form className="upload-form" onSubmit={submitUpload}><div className="form-grid"><SelectField label="Branch" value={form.branch} onChange={setFormField("branch")}><option value="">Select branch</option><option value="All branches">All branches</option>{branches.map((branch) => <option key={branch} value={branch}>{branch}</option>)}</SelectField><SelectField label="Semester" value={form.semester} onChange={setFormField("semester")}><option value="">Select semester</option>{semesters.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}</SelectField><SelectField label="Exam Year" value={form.examYear} onChange={setFormField("examYear")}><option value="">Select exam year</option>{examYears.map((ey) => <option key={ey} value={ey}>{ey}</option>)}</SelectField><label className="field"><span>Subject name</span><input value={form.subject} onChange={setFormField("subject")} placeholder="e.g. Data Structures" /></label><label className="field"><span>Subject code <small>(optional)</small></span><input value={form.code} onChange={setFormField("code")} placeholder="e.g. CS201" /></label><SelectField label="Paper type" value={form.type} onChange={setFormField("type")}><option value="">Select type</option><option>Mid Semester</option><option>End Semester</option></SelectField></div><div className="upload-choices"><label className="drop-zone"><input ref={fileInputRef} type="file" accept=".pdf,.png,application/pdf,image/png" onChange={(event) => selectFiles(event.target.files, "file")} /><FileUp size={36} /><strong>{fileName || "Choose a PDF or PNG"}</strong><span>PDF or PNG, up to 10 MB</span><em>Choose file</em></label><label className="folder-zone"><input ref={folderInputRef} type="file" webkitdirectory="" directory="" multiple onChange={(event) => selectFiles(event.target.files, "folder")} /><FolderUp size={28} /><span>Upload a folder</span><small>Choose a folder with papers</small></label></div>{uploadStatus && <p className={`upload-status ${uploadStatus.type}`} role={uploadStatus.type === "error" ? "alert" : "status"}>{uploadStatus.message}</p>}<button className="primary-button upload-submit" type="submit" disabled={isUploading}>{isUploading ? "Uploading..." : <><Upload size={18} />Upload paper</>}</button></form><aside className="upload-side"><div className="info-card"><h2>Before you upload</h2>{["Use a clear, readable scan", "Subject code is optional", "PDF, PNG, or one paper folder", "Files are sent directly to DSU Paper Hub storage"].map((item) => <p key={item}><Check size={18} />{item}</p>)}</div><div className="sign-in-card"><h2>Public uploads</h2><p>You can upload without signing in. Please share only genuine question papers.</p></div></aside></section></main>}
     <footer>Made by DSU students, for DSU students. Not an official university website. · <a href="https://github.com/eshanthotad-datascience" target="_blank" rel="noreferrer" style={{ color: "inherit", fontWeight: 600 }}>GitHub</a></footer>

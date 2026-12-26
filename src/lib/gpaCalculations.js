@@ -2,8 +2,9 @@
  * src/lib/gpaCalculations.js
  *
  * Pure mathematical calculation engine for DSU SGPA/CGPA Calculator.
- * Zero external dependencies — handles blank/unscored rows cleanly so
- * new users start with an empty slate rather than pre-filled fake marks.
+ * Aligned with EaseGPA (per-course MSE/CIA/SEE scales, combined internal entry,
+ * plus-expression mark parsing, Min. Modules to Study breakdown, and CGPA Target Planner).
+ * Zero external dependencies.
  */
 
 import { DSU_GRADE_SCALE, EXCLUDED_GRADES, WEIGHTAGE_PRESETS } from "../data/gpaCurriculum.js";
@@ -18,8 +19,47 @@ export function round2(value) {
   return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * Validates whether a mark input string is empty, a decimal number,
+ * or a plus-separated sum expression like "9+5+8+8" or "9.5 + 8".
+ */
+export function isValidMarkExpression(value) {
+  if (value === null || value === undefined) return true;
+  const s = String(value).trim();
+  if (s === "") return true;
+  return /^\d*\.?\d*(\s*\+\s*\d*\.?\d*)*$/.test(s);
+}
+
+/**
+ * Safely evaluates a numeric or plus-separated mark expression (no eval).
+ * Returns null if blank or contains no finite numbers.
+ * Example: "9+5+8+8" => 30, "12.5 + 7.5" => 20, "" => null.
+ */
+export function parseMarkExpression(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const s = String(value).trim();
+  if (s === "") return null;
+  if (!s.includes("+")) {
+    const num = Number(s);
+    return Number.isFinite(num) ? num : null;
+  }
+  const parts = s.split("+");
+  let sum = 0;
+  let foundAny = false;
+  for (const part of parts) {
+    const t = part.trim();
+    if (t === "" || t === ".") continue;
+    const num = Number(t);
+    if (!Number.isFinite(num) || num < 0) return null;
+    sum += num;
+    foundAny = true;
+  }
+  return foundAny ? round2(sum) : null;
+}
+
 export function isFilled(value) {
-  return value !== null && value !== undefined && String(value).trim() !== "" && Number.isFinite(Number(value));
+  return parseMarkExpression(value) !== null;
 }
 
 export function getActiveWeightage(presetId, customWeights) {
@@ -40,10 +80,34 @@ export function getActiveWeightage(presetId, customWeights) {
   };
 }
 
+/**
+ * Resolves the effective weightage for a specific subject.
+ * When `course-default` is active (or weightage is omitted), uses the course's
+ * own EaseGPA mseScale / internalsScale / seeScale split.
+ */
+export function getSubjectWeightage(subject, weightage) {
+  if (!weightage || weightage.id === "course-default") {
+    const mse = Number.isFinite(Number(subject?.mseScale)) ? Number(subject.mseScale) : 30;
+    const internals = Number.isFinite(Number(subject?.internalsScale))
+      ? Number(subject.internalsScale)
+      : Math.max(0, 60 - mse);
+    const see = Number.isFinite(Number(subject?.seeScale)) ? Number(subject.seeScale) : 40;
+    return {
+      id: "course-default",
+      label: `${mse}/${internals}/${see}`,
+      mse,
+      internals,
+      see,
+      sum: mse + internals + see,
+    };
+  }
+  return weightage;
+}
+
 export function getNormalizedWeights(weightage) {
   const sum = (Number(weightage?.mse) || 0) + (Number(weightage?.internals) || 0) + (Number(weightage?.see) || 0);
   if (sum <= 0) {
-    return { mse: 20, internals: 40, see: 40, rawSum: 0, isValid: false };
+    return { mse: 30, internals: 30, see: 40, rawSum: 0, isValid: false };
   }
   return {
     mse: ((Number(weightage.mse) || 0) / sum) * 100,
@@ -83,26 +147,50 @@ export function getNextGradeBracket(currentGrade) {
 }
 
 export function computeComponentBreakdown(subject, weightage) {
-  const norm = getNormalizedWeights(weightage);
+  const effWeight = getSubjectWeightage(subject, weightage);
+  const norm = getNormalizedWeights(effWeight);
   const mseMax = Math.max(1, Number(subject.mseMax) || 40);
   const internalsMax = Math.max(1, Number(subject.internalsMax) || 40);
   const seeMax = Math.max(1, Number(subject.seeMax) || 80);
+  const internalWeightSum = norm.mse + norm.internals;
+  const combinedMax = round2(internalWeightSum > 0 ? internalWeightSum : 60);
+  const isCombined = subject.internalEntryMode === "combined";
 
-  const hasAny = isFilled(subject.mse) || isFilled(subject.internals) || isFilled(subject.seePredicted);
-  const mseVal = isFilled(subject.mse) ? clamp(subject.mse, 0, mseMax) : 0;
-  const internalsVal = isFilled(subject.internals) ? clamp(subject.internals, 0, internalsMax) : 0;
-  const seeVal = isFilled(subject.seePredicted) ? clamp(subject.seePredicted, 0, seeMax) : 0;
+  const parsedMse = parseMarkExpression(subject.mse);
+  const parsedInt = parseMarkExpression(subject.internals);
+  const parsedCombined = parseMarkExpression(subject.combinedInternals);
+  const parsedSee = parseMarkExpression(subject.seePredicted);
 
-  const mseContrib = (mseVal / mseMax) * norm.mse;
-  const internalsContrib = (internalsVal / internalsMax) * norm.internals;
+  const hasAny = isCombined
+    ? parsedCombined !== null || parsedSee !== null
+    : parsedMse !== null || parsedInt !== null || parsedSee !== null;
+
+  const mseVal = parsedMse !== null ? clamp(parsedMse, 0, mseMax) : 0;
+  const internalsVal = parsedInt !== null ? clamp(parsedInt, 0, internalsMax) : 0;
+  const combinedVal = parsedCombined !== null ? clamp(parsedCombined, 0, combinedMax) : 0;
+  const seeVal = parsedSee !== null ? clamp(parsedSee, 0, seeMax) : 0;
+
+  let mseContrib = 0;
+  let internalsContrib = 0;
+  let fixedContrib;
+
+  if (isCombined) {
+    fixedContrib = combinedMax > 0 ? (combinedVal / combinedMax) * internalWeightSum : 0;
+  } else {
+    mseContrib = (mseVal / mseMax) * norm.mse;
+    internalsContrib = (internalsVal / internalsMax) * norm.internals;
+    fixedContrib = mseContrib + internalsContrib;
+  }
+
   const seeContrib = (seeVal / seeMax) * norm.see;
-
-  const fixedContrib = mseContrib + internalsContrib;
   const totalPct = clamp(fixedContrib + seeContrib, 0, 100);
   const maxPossiblePct = clamp(fixedContrib + norm.see, 0, 100);
 
   return {
     hasAny,
+    isCombined,
+    combinedVal,
+    combinedMax,
     mseVal,
     mseMax,
     mseContrib: round2(mseContrib),
@@ -133,6 +221,113 @@ export function computeSeeMarksForPercentage(subject, targetPct, weightage) {
   return ceiled;
 }
 
+/**
+ * EaseGPA "Min. Modules to Study" calculator for an SEE course.
+ * Returns exact SEE marks needed (/80), scaled SEE (/40), per-module marks,
+ * and minimum modules required (5 modules, 16 marks each; M1-M2 flagged as MSE prep).
+ */
+export function computeModulesToStudy(subject, targetGrade, weightage) {
+  if (!subject || !subject.hasSEE || !targetGrade) return null;
+  const band = DSU_GRADE_SCALE.find((g) => g.grade === targetGrade);
+  if (!band || band.min <= 0) return null;
+
+  const comp = computeComponentBreakdown(subject, weightage);
+  const seeWeight = comp.weights.see;
+  const seeMax = comp.seeMax;
+  const modules = Math.max(1, Number(subject.modules) || 5);
+  const marksPerModule = Number(subject.marksPerModule) || round2(seeMax / modules);
+
+  const seeNeededScaled = band.min - comp.fixedContrib;
+  const rawSeeActual = seeWeight > 0 ? Math.max(0, (seeNeededScaled / seeWeight) * seeMax) : 0;
+  const seeActual = Math.max(0, Math.ceil(rawSeeActual - 1e-6));
+  const reachable = rawSeeActual <= seeMax + 1e-6;
+  const alreadySecured = seeNeededScaled <= 0;
+
+  const minModules = alreadySecured
+    ? 0
+    : reachable
+      ? Math.min(modules, Math.ceil(rawSeeActual / marksPerModule - 1e-6))
+      : modules;
+
+  const perModule = alreadySecured
+    ? 0
+    : round2(Math.min(seeMax, rawSeeActual) / modules);
+
+  const moduleList = [];
+  for (let i = 1; i <= modules; i++) {
+    const required = !alreadySecured && reachable && i <= minModules;
+    const isMsePrep = i <= 2;
+    moduleList.push({
+      index: i,
+      label: `M${i}`,
+      required,
+      isMsePrep,
+      skipped: !alreadySecured && reachable && i > minModules,
+      marksTarget: required ? Math.min(marksPerModule, round2(Math.max(0, rawSeeActual - (i - 1) * marksPerModule))) : 0,
+    });
+  }
+
+  return {
+    grade: band.grade,
+    points: band.points,
+    targetPct: band.min,
+    internalContrib: comp.fixedContrib,
+    internalMax: round2(comp.weights.mse + comp.weights.internals),
+    seeNeededScaled: round2(Math.max(0, seeNeededScaled)),
+    seeScale: round2(seeWeight),
+    seeActual,
+    seeMax,
+    perModule,
+    modules,
+    marksPerModule,
+    minModules,
+    alreadySecured,
+    reachable,
+    moduleList,
+  };
+}
+
+/**
+ * EaseGPA CGPA Target Planner (Required Semester SGPA).
+ * Sem 1: requiredSGPA = targetCGPA
+ * Sem >= 2 (equal-sem weighting): requiredSGPA = sem * targetCGPA - (sem - 1) * currentCGPA
+ */
+export function calculateRequiredSemesterSGPA({ currentCgpa, targetCgpa, semester }) {
+  const sem = Math.max(1, Math.min(8, Math.round(Number(semester) || 1)));
+  const target = parseMarkExpression(targetCgpa);
+  if (target === null) return null;
+  const safeTarget = clamp(target, 0, 10);
+
+  if (sem === 1) {
+    return {
+      semester: sem,
+      currentCgpa: null,
+      targetCgpa: round2(safeTarget),
+      requiredSgpa: round2(safeTarget),
+      maxPossibleCgpa: 10,
+      achievable: safeTarget <= 10 + 1e-6,
+      alreadyMet: safeTarget <= 0,
+    };
+  }
+
+  const current = parseMarkExpression(currentCgpa);
+  if (current === null) return null;
+  const safeCurrent = clamp(current, 0, 10);
+
+  const requiredSgpa = round2(sem * safeTarget - (sem - 1) * safeCurrent);
+  const maxPossibleCgpa = round2(((sem - 1) * safeCurrent + 10) / sem);
+
+  return {
+    semester: sem,
+    currentCgpa: round2(safeCurrent),
+    targetCgpa: round2(safeTarget),
+    requiredSgpa,
+    maxPossibleCgpa,
+    achievable: requiredSgpa <= 10 + 1e-6,
+    alreadyMet: requiredSgpa <= 0,
+  };
+}
+
 export function isSubjectExcluded(subject) {
   if (!subject) return true;
   if (subject.isAudit) return true;
@@ -160,9 +355,10 @@ export function computeSubjectOutcome(subject, weightage) {
   let nextBracket = null;
 
   if (mode === "points") {
-    if (isFilled(subject.gradePoint)) {
+    const parsedGp = parseMarkExpression(subject.gradePoint);
+    if (parsedGp !== null) {
       hasScore = true;
-      gradePoint = clamp(subject.gradePoint, 0, 10);
+      gradePoint = clamp(parsedGp, 0, 10);
       gradeObj = getGradeFromPoint(gradePoint);
     }
   } else if (mode === "components" && subject.hasSEE) {
@@ -194,26 +390,29 @@ export function computeSubjectOutcome(subject, weightage) {
             };
       }
     }
-  } else if (isFilled(subject.marks)) {
-    const maxMarks = Math.max(1, Number(subject.maxMarks) || 100);
-    const rawMarks = clamp(subject.marks, 0, maxMarks);
-    hasScore = true;
-    percentage = round2(clamp((rawMarks / maxMarks) * 100, 0, 100));
-    gradeObj = getGradeFromPercentage(percentage);
-    gradePoint = gradeObj.points;
-    nextBracket = getNextGradeBracket(gradeObj.grade);
-    if (nextBracket) {
-      const reqRaw = Math.ceil((nextBracket.min / 100) * maxMarks - 1e-6);
-      seeForNext = {
-        grade: nextBracket.grade,
-        points: nextBracket.points,
-        targetPct: nextBracket.min,
-        requiredRaw: reqRaw,
-        maxMarks,
-        deltaRaw: round2(Math.max(0, reqRaw - rawMarks)),
-        deltaPct: round2(Math.max(0, nextBracket.min - percentage)),
-        reachable: reqRaw <= maxMarks,
-      };
+  } else {
+    const parsedMarks = parseMarkExpression(subject.marks);
+    if (parsedMarks !== null) {
+      const maxMarks = Math.max(1, Number(subject.maxMarks) || 100);
+      const rawMarks = clamp(parsedMarks, 0, maxMarks);
+      hasScore = true;
+      percentage = round2(clamp((rawMarks / maxMarks) * 100, 0, 100));
+      gradeObj = getGradeFromPercentage(percentage);
+      gradePoint = gradeObj.points;
+      nextBracket = getNextGradeBracket(gradeObj.grade);
+      if (nextBracket) {
+        const reqRaw = Math.ceil((nextBracket.min / 100) * maxMarks - 1e-6);
+        seeForNext = {
+          grade: nextBracket.grade,
+          points: nextBracket.points,
+          targetPct: nextBracket.min,
+          requiredRaw: reqRaw,
+          maxMarks,
+          deltaRaw: round2(Math.max(0, reqRaw - rawMarks)),
+          deltaPct: round2(Math.max(0, nextBracket.min - percentage)),
+          reachable: reqRaw <= maxMarks,
+        };
+      }
     }
   }
 
@@ -376,12 +575,20 @@ export function applyWhatIfScenario(subjects, seeRatio) {
   });
 }
 
+function hasCompleteInternals(sub) {
+  if (sub.internalEntryMode === "combined") {
+    return isFilled(sub.combinedInternals);
+  }
+  return isFilled(sub.mse) && isFilled(sub.internals);
+}
+
 /**
  * Reverse "Target SGPA" solver supporting:
  * - strategy: "strength" (default, CIE%-weighted w/ 40% SEE floor),
  *             "balanced" (minimizes peak SEE% across exams w/ 40% SEE floor),
  *             "min-marks" (strictly minimizes total raw SEE marks)
  * - Row locking: subjects with `seeLocked: true` stay pinned at their current SEE marks.
+ * - Both separate (MSE + CIA) and combined (/60) internal modes.
  */
 export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
   const strategy = options.strategy || "strength";
@@ -410,10 +617,7 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
   const unlocked = allSeeCourses.filter((s) => !s.seeLocked);
   const locked = allSeeCourses.filter((s) => Boolean(s.seeLocked));
 
-  // Only require MSE & INT on unlocked courses we are solving for
-  const missingInternals = unlocked.filter(
-    (s) => !isFilled(s.mse) || !isFilled(s.internals)
-  );
+  const missingInternals = unlocked.filter((s) => !hasCompleteInternals(s));
   if (unlocked.length > 0 && missingInternals.length === unlocked.length) {
     return {
       status: "needs-internals",
@@ -435,7 +639,6 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
     };
   }
 
-  // Fixed points from non-SEE courses + locked SEE courses
   let fixedPoints = 0;
   let fixedCredits = 0;
   const unlockedIds = new Set(unlocked.map((s) => s.id));
@@ -449,17 +652,17 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
     }
   }
 
-  // If every SEE course is locked, simply evaluate the pinned state
   if (unlocked.length === 0) {
     const lockedSgpa = fixedCredits > 0 ? round2(fixedPoints / fixedCredits) : 0;
     const allocations = {};
     for (const sub of locked) {
       const out = computeSubjectOutcome(sub, weightage);
       const seeMax = Math.max(1, Number(sub.seeMax) || 80);
+      const parsedSee = parseMarkExpression(sub.seePredicted);
       allocations[sub.id] = {
         grade: out.grade || "—",
         points: out.gradePoint ?? 0,
-        requiredSee: isFilled(sub.seePredicted) ? clamp(sub.seePredicted, 0, seeMax) : 0,
+        requiredSee: parsedSee !== null ? clamp(parsedSee, 0, seeMax) : 0,
         seeMax,
         deltaSee: 0,
         locked: true,
@@ -476,7 +679,6 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
     };
   }
 
-  // Build achievable discrete grade states per unlocked course
   const optionsBySub = unlocked.map((sub) => {
     const comp = computeComponentBreakdown(sub, weightage);
     const cieWeightSum = comp.weights.mse + comp.weights.internals;
@@ -489,10 +691,8 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
       const band = DSU_GRADE_SCALE[i];
       const rawReqSee = band.min === 0 ? 0 : computeSeeMarksForPercentage(sub, band.min, weightage);
       if (rawReqSee === null || rawReqSee > comp.seeMax) continue;
-      // Enforce minimum passing SEE floor (e.g. 32/80) when floor is enabled
       const effectiveSee = Math.max(minPassSee, rawReqSee);
       if (effectiveSee > comp.seeMax) continue;
-      // With the floor applied, check what grade that score actually yields
       const actualPct = comp.fixedContrib + (effectiveSee / comp.seeMax) * comp.weights.see;
       const actualBand = getGradeFromPercentage(actualPct);
       if (!seenGrades.has(actualBand.grade)) {
@@ -524,9 +724,6 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
     return { sub, states, currentIdx: 0, ciePct };
   });
 
-  // Sort by strategy priority:
-  // - strength: highest CIE% first, ties broken by credits desc
-  // - balanced / min-marks: credits desc, ties broken by CIE% desc
   optionsBySub.sort((a, b) => {
     if (strategy === "strength") {
       if (Math.abs(b.ciePct - a.ciePct) > 0.05) return b.ciePct - a.ciePct;
@@ -549,7 +746,6 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
   const maxAchievable = round2(maxPoints / countedCredits);
   const requiredPoints = target * countedCredits - 1e-6;
 
-  // Start every unlocked course at its lowest passing-floor state
   for (const entry of optionsBySub) {
     const passIdx = entry.states.findIndex((st) => st.points >= 4);
     entry.currentIdx = passIdx >= 0 ? passIdx : 0;
@@ -560,12 +756,10 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
     guard++;
 
     if (strategy === "strength") {
-      // Push the strongest CIE% subject all the way up before moving to weaker ones
       const next = optionsBySub.find((e) => e.currentIdx < e.states.length - 1);
       if (!next) break;
       next.currentIdx += 1;
     } else if (strategy === "balanced") {
-      // Pick the upgrade whose resulting SEE% is lowest (minimizes peak exam score)
       let best = null;
       let bestScore = Infinity;
       for (const entry of optionsBySub) {
@@ -580,7 +774,6 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
       if (!best) break;
       best.currentIdx += 1;
     } else {
-      // "min-marks": choose the upgrade with lowest incremental raw SEE marks per weighted point
       let best = null;
       let bestCost = Infinity;
       for (const entry of optionsBySub) {
@@ -600,7 +793,6 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
     }
   }
 
-  // Trim any unnecessary overshoot from lowest-priority courses back down
   const trimOrder = [...optionsBySub].reverse();
   for (const entry of trimOrder) {
     while (entry.currentIdx > 0) {
@@ -620,7 +812,8 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
 
   for (const entry of optionsBySub) {
     const chosen = entry.states[entry.currentIdx];
-    const currentSee = isFilled(entry.sub.seePredicted) ? clamp(entry.sub.seePredicted, 0, chosen.seeMax) : 0;
+    const parsedSee = parseMarkExpression(entry.sub.seePredicted);
+    const currentSee = parsedSee !== null ? clamp(parsedSee, 0, chosen.seeMax) : 0;
     allocations[entry.sub.id] = {
       grade: chosen.grade,
       points: chosen.points,
@@ -635,10 +828,11 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
   for (const sub of locked) {
     const out = computeSubjectOutcome(sub, weightage);
     const seeMax = Math.max(1, Number(sub.seeMax) || 80);
+    const parsedSee = parseMarkExpression(sub.seePredicted);
     allocations[sub.id] = {
       grade: out.grade || "—",
       points: out.gradePoint ?? 0,
-      requiredSee: isFilled(sub.seePredicted) ? clamp(sub.seePredicted, 0, seeMax) : 0,
+      requiredSee: parsedSee !== null ? clamp(parsedSee, 0, seeMax) : 0,
       seeMax,
       deltaSee: 0,
       locked: true,
@@ -670,7 +864,7 @@ export function solveTargetSGPA(subjects, targetSgpa, weightage, options = {}) {
 
 /**
  * Computes the exact mark values & slider percentages (0..100%) where each
- * grade bracket begins for a specific field (`mse`, `internals`, `seePredicted`, `marks`),
+ * grade bracket begins for a specific field (`mse`, `internals`, `combinedInternals`, `seePredicted`, `marks`),
  * dynamically taking into account the OTHER entered marks on the course.
  */
 export function computeFieldGradeTicks(subject, field, weightage) {
@@ -709,10 +903,14 @@ export function computeFieldGradeTicks(subject, field, weightage) {
     fieldWeight = comp.weights.internals;
     fieldMax = comp.internalsMax;
     otherContrib = comp.mseContrib + comp.seeContrib;
+  } else if (field === "combinedInternals") {
+    fieldWeight = comp.weights.mse + comp.weights.internals;
+    fieldMax = comp.combinedMax;
+    otherContrib = comp.seeContrib;
   } else if (field === "seePredicted") {
     fieldWeight = comp.weights.see;
     fieldMax = comp.seeMax;
-    otherContrib = comp.mseContrib + comp.internalsContrib;
+    otherContrib = comp.fixedContrib;
   } else {
     return [];
   }
@@ -723,7 +921,7 @@ export function computeFieldGradeTicks(subject, field, weightage) {
     const band = DSU_GRADE_SCALE[i];
     if (band.min <= 0) continue;
     const needed = band.min - otherContrib;
-    if (needed <= 0) continue; // Already passed this grade from the other components
+    if (needed <= 0) continue;
     const rawVal = (needed / fieldWeight) * fieldMax;
     const step = field === "seePredicted" ? 1 : 0.5;
     const reqVal = Math.ceil((rawVal - 1e-6) / step) * step;
@@ -741,9 +939,6 @@ export function computeFieldGradeTicks(subject, field, weightage) {
   return ticks;
 }
 
-/**
- * Formats a clean shareable summary string for clipboard copy.
- */
 export function formatCopySummary({ mode, sgpaResult, cgpaResult, subjects, selectionLabel, weightageLabel }) {
   const lines = ["DSU Hub — SGPA / CGPA Summary"];
 

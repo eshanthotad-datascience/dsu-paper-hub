@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Award,
+  BookOpen,
   Check,
   ChevronDown,
   Download,
@@ -31,36 +32,42 @@ import {
   REPO_ISSUES_URL,
   SEMESTER_OPTIONS,
   WEIGHTAGE_PRESETS,
-  YEAR_OPTIONS,
   cloneCurriculumSubjects,
   getCurriculumKey,
   getSeededCurriculum,
   getSeededShortcuts,
+  getYearForSemester,
+  isCycleSemester,
   isSelectionComplete,
 } from "../data/gpaCurriculum";
 import {
   calculateCGPA,
+  calculateRequiredSemesterSGPA,
   calculateSGPA,
   clamp,
   computeFieldGradeTicks,
+  computeModulesToStudy,
   getActiveWeightage,
   getNormalizedWeights,
   getSubjectWeightImpact,
+  getSubjectWeightage,
   isFilled,
+  isValidMarkExpression,
+  parseMarkExpression,
   round2,
   solveTargetSGPA,
 } from "../lib/gpaCalculations";
 import "./GpaCalculator.css";
 
 const GRADE_RING_COLORS = {
-  o:  { stroke: "#10b981", bg: "rgba(16, 185, 129, 0.14)", text: "#059669", darkText: "#34d399" },
+  o:  { stroke: "#10b981", bg: "rgba(16, 185, 129, 0.14)", text: "#047857", darkText: "#34d399" },
   ap: { stroke: "#22c55e", bg: "rgba(34, 197, 94, 0.14)",  text: "#15803d", darkText: "#4ade80" },
-  a:  { stroke: "#3b82f6", bg: "rgba(59, 130, 246, 0.14)", text: "#1d4ed8", darkText: "#60a5fa" },
-  bp: { stroke: "#0ea5e9", bg: "rgba(14, 165, 233, 0.14)", text: "#0369a1", darkText: "#38bdf8" },
-  b:  { stroke: "#f59e0b", bg: "rgba(245, 158, 11, 0.15)", text: "#b45309", darkText: "#fbbf24" },
-  c:  { stroke: "#f97316", bg: "rgba(249, 115, 22, 0.15)", text: "#c2410c", darkText: "#fb923c" },
-  p:  { stroke: "#8b5cf6", bg: "rgba(139, 92, 246, 0.15)", text: "#6d28d9", darkText: "#a78bfa" },
-  f:  { stroke: "#ef4444", bg: "rgba(239, 68, 68, 0.15)",  text: "#b91c1c", darkText: "#f87171" },
+  a:  { stroke: "#52525b", bg: "rgba(82, 82, 91, 0.12)",   text: "#27272a", darkText: "#e4e4e7" },
+  bp: { stroke: "#71717a", bg: "rgba(113, 113, 122, 0.14)",text: "#3f3f46", darkText: "#d4d4d8" },
+  b:  { stroke: "#d97706", bg: "rgba(217, 119, 6, 0.14)",  text: "#b45309", darkText: "#fbbf24" },
+  c:  { stroke: "#ea580c", bg: "rgba(234, 88, 12, 0.14)",  text: "#c2410c", darkText: "#fb923c" },
+  p:  { stroke: "#71717a", bg: "rgba(113, 113, 122, 0.16)",text: "#3f3f46", darkText: "#d4d4d8" },
+  f:  { stroke: "#dc2626", bg: "rgba(220, 38, 38, 0.14)",  text: "#b91c1c", darkText: "#f87171" },
 };
 
 const TARGET_STRATEGIES = [
@@ -69,12 +76,14 @@ const TARGET_STRATEGIES = [
   { id: "min-marks", label: "Min Marks", desc: "Strictly minimizes total raw SEE marks." },
 ];
 
+const TARGET_GRADE_BANDS = DSU_GRADE_SCALE.filter((g) => g.min > 0);
+
 function createDefaultState() {
   return {
-    version: 5,
+    version: 6,
     mode: "sgpa",
     selection: { ...DEFAULT_SELECTION },
-    weightagePreset: "20-40-40",
+    weightagePreset: "course-default",
     customWeights: { mse: 25, internals: 35, see: 40 },
     subjectsByKey: {},
     completedSemesters: [...DEFAULT_COMPLETED_SEMESTERS],
@@ -82,6 +91,11 @@ function createDefaultState() {
     targetEnabled: false,
     targetSgpa: 9.0,
     targetStrategy: "strength",
+    planner: {
+      semester: "3",
+      currentCgpa: "",
+      targetCgpa: "8.5",
+    },
   };
 }
 
@@ -97,7 +111,7 @@ function normalizeImportedState(parsed) {
   }
 
   return {
-    version: 5,
+    version: 6,
     mode: payload.mode === "cgpa" ? "cgpa" : "sgpa",
     selection: {
       branch: typeof payload.selection?.branch === "string" ? payload.selection.branch : "",
@@ -107,7 +121,7 @@ function normalizeImportedState(parsed) {
     },
     weightagePreset: WEIGHTAGE_PRESETS.some((p) => p.id === payload.weightagePreset)
       ? payload.weightagePreset
-      : "20-40-40",
+      : "course-default",
     customWeights: {
       mse: Number.isFinite(Number(payload.customWeights?.mse)) ? Number(payload.customWeights.mse) : 25,
       internals: Number.isFinite(Number(payload.customWeights?.internals)) ? Number(payload.customWeights.internals) : 35,
@@ -124,6 +138,11 @@ function normalizeImportedState(parsed) {
     targetStrategy: TARGET_STRATEGIES.some((s) => s.id === payload.targetStrategy)
       ? payload.targetStrategy
       : "strength",
+    planner: {
+      semester: typeof payload.planner?.semester === "string" ? payload.planner.semester : "3",
+      currentCgpa: typeof payload.planner?.currentCgpa === "string" ? payload.planner.currentCgpa : "",
+      targetCgpa: typeof payload.planner?.targetCgpa === "string" ? payload.planner.targetCgpa : "8.5",
+    },
   };
 }
 
@@ -133,7 +152,7 @@ function loadInitialState() {
     const raw = localStorage.getItem(GPA_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || parsed.version !== 5) return fallback;
+    if (!parsed || typeof parsed !== "object" || parsed.version !== 6) return fallback;
     return normalizeImportedState(parsed) || fallback;
   } catch {
     return fallback;
@@ -145,7 +164,7 @@ function prefersReducedMotion() {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-function useAnimatedNumber(target, duration = 340) {
+function useAnimatedNumber(target, duration = 320) {
   const safeTarget = target === null || target === undefined ? 0 : Number(target);
   const [display, setDisplay] = useState(safeTarget);
   const currentRef = useRef(safeTarget);
@@ -187,17 +206,13 @@ function useAnimatedNumber(target, duration = 340) {
 
 function getTierColor(gpa) {
   if (gpa === null) return "var(--gpa-ring-idle)";
-  if (gpa >= 9.0) return "#10b981";
-  if (gpa >= 8.0) return "#22c55e";
-  if (gpa >= 7.0) return "#3b82f6";
-  if (gpa >= 5.5) return "#f59e0b";
-  return "#ef4444";
+  if (gpa >= 9.0) return "var(--att-green)";
+  if (gpa >= 8.0) return "var(--att-green)";
+  if (gpa >= 7.0) return "var(--ink)";
+  if (gpa >= 5.5) return "var(--att-yellow)";
+  return "var(--att-red)";
 }
 
-/**
- * Pure helper: if Target SGPA is enabled and solvable, automatically writes
- * solved SEE scores into every unlocked SEE subject.
- */
 function syncSubjectsWithTarget(subjectList, targetVal, weightage, strategy, enabled) {
   if (!enabled) return subjectList;
   const solved = solveTargetSGPA(subjectList, targetVal, weightage, { strategy });
@@ -213,7 +228,7 @@ function syncSubjectsWithTarget(subjectList, targetVal, weightage, strategy, ena
 
 function MainRadialGauge({ value, label, milestone }) {
   const hasValue = value !== null && value !== undefined;
-  const animated = useAnimatedNumber(hasValue ? value : 0, 380);
+  const animated = useAnimatedNumber(hasValue ? value : 0, 340);
   const pct = hasValue ? clamp(animated / 10, 0, 1) : 0;
   const radius = 68;
   const circumference = 2 * Math.PI * radius;
@@ -227,22 +242,12 @@ function MainRadialGauge({ value, label, milestone }) {
       aria-label={hasValue ? `${label} ${value.toFixed(2)} out of 10` : `${label} not calculated yet`}
     >
       <svg className="gpa-gauge-svg" viewBox="0 0 168 168">
-        <defs>
-          <filter id="gpaMainGlow" x="-30%" y="-30%" width="160%" height="160%">
-            <feGaussianBlur stdDeviation="4" result="coloredBlur" />
-            <feMerge>
-              <feMergeNode in="coloredBlur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
         <circle className="gpa-main-track" cx="84" cy="84" r={radius} />
         <circle
           className="gpa-main-arc"
           cx="84"
           cy="84"
           r={radius}
-          filter={hasValue ? "url(#gpaMainGlow)" : undefined}
           style={{
             stroke: strokeColor,
             strokeDasharray: circumference,
@@ -251,7 +256,7 @@ function MainRadialGauge({ value, label, milestone }) {
         />
       </svg>
       <div className="gpa-main-center">
-        <span className={hasValue ? "gpa-main-value" : "gpa-main-value idle"} style={hasValue ? { color: "var(--ink)" } : undefined}>
+        <span className={hasValue ? "gpa-main-value" : "gpa-main-value idle"}>
           {hasValue ? animated.toFixed(2) : "0.00"}
         </span>
         <span className="gpa-main-label">{label}</span>
@@ -331,15 +336,12 @@ function SubjectGradeRing({ outcome }) {
   );
 }
 
-/**
- * Custom slider with live dynamic grade-boundary tick markers.
- * Tick positions update instantaneously based on the course's other entered marks.
- */
 function DynamicGradeSlider({ label, weightLabel, value, max, step, ticks, targetMarker, onChange }) {
-  const safeVal = isFilled(value) ? clamp(value, 0, max) : 0;
+  const parsedVal = parseMarkExpression(value);
+  const safeVal = parsedVal !== null ? clamp(parsedVal, 0, max) : 0;
   const fillPct = clamp((safeVal / max) * 100, 0, 100);
+  const isExpr = typeof value === "string" && value.includes("+") && parsedVal !== null;
 
-  // Filter out labels that would visually overlap (< 11% apart)
   const labeledTicks = [];
   for (const tick of ticks) {
     const tooClose = labeledTicks.some((t) => Math.abs(t.pct - tick.pct) < 11);
@@ -355,7 +357,8 @@ function DynamicGradeSlider({ label, weightLabel, value, max, step, ticks, targe
           {weightLabel ? ` · ${weightLabel}` : ""}
         </span>
         <strong>
-          {isFilled(value) ? value : 0} / {max}
+          {parsedVal !== null ? round2(parsedVal) : 0} / {max}
+          {isExpr ? ` (sum)` : ""}
         </strong>
       </div>
 
@@ -510,15 +513,23 @@ function parseSuggestedCourses(rawText) {
       credits,
       hasSEE,
       inputMode: hasSEE ? "components" : "marks",
+      internalEntryMode: "separate",
       marks: "",
       maxMarks,
       gradePoint: "",
       mse: "",
       mseMax: DEFAULT_COMPONENT_MAX.mseMax,
+      mseScale: DEFAULT_COMPONENT_MAX.mseScale,
       internals: "",
       internalsMax: DEFAULT_COMPONENT_MAX.internalsMax,
+      internalsScale: DEFAULT_COMPONENT_MAX.internalsScale,
+      combinedInternals: "",
       seePredicted: "",
       seeMax: DEFAULT_COMPONENT_MAX.seeMax,
+      seeScale: DEFAULT_COMPONENT_MAX.seeScale,
+      modules: DEFAULT_COMPONENT_MAX.modules,
+      marksPerModule: DEFAULT_COMPONENT_MAX.marksPerModule,
+      targetGrade: "",
       isAudit: false,
       excludedGrade: "",
       seeLocked: false,
@@ -531,7 +542,7 @@ export default function GpaCalculator() {
   const [state, setState] = useState(loadInitialState);
   const [targetInput, setTargetInput] = useState(() => String(loadInitialState().targetSgpa ?? "9"));
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [expandedCard, setExpandedCard] = useState(null); // { id, mode: 'summary' | 'mse' | 'internals' | 'seePredicted' | 'marks' }
+  const [expandedCard, setExpandedCard] = useState(null);
   const [optionsModalId, setOptionsModalId] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showRules, setShowRules] = useState(false);
@@ -541,17 +552,14 @@ export default function GpaCalculator() {
   const [toast, setToast] = useState(null);
   const [highlightedId, setHighlightedId] = useState(null);
 
-  // Add Course Modal
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [newCourse, setNewCourse] = useState({ name: "", code: "", credits: "3", hasSEE: true, maxMarks: "100" });
   const [newCourseError, setNewCourseError] = useState("");
 
-  // Community Suggest Modal
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [suggestText, setSuggestText] = useState("");
   const [suggestError, setSuggestError] = useState("");
 
-  // CGPA Add Form
   const [newSem, setNewSem] = useState({ label: "Semester 1", credits: "20", sgpa: "" });
   const [semError, setSemError] = useState("");
 
@@ -576,8 +584,10 @@ export default function GpaCalculator() {
     targetEnabled,
     targetSgpa,
     targetStrategy,
+    planner,
   } = state;
 
+  const isCycleSem = isCycleSemester(selection.semester);
   const selectionReady = isSelectionComplete(selection);
   const currentKey = useMemo(() => getCurriculumKey(selection), [selection]);
   const subjects = useMemo(() => {
@@ -587,6 +597,17 @@ export default function GpaCalculator() {
 
   const hasSeed = Boolean(getSeededCurriculum(selection));
   const shortcuts = useMemo(() => getSeededShortcuts(), []);
+
+  const groupedShortcuts = useMemo(() => {
+    const sem1 = shortcuts.filter((s) => s.selection.semester === "1");
+    const sem3 = shortcuts.filter((s) => s.selection.semester === "3");
+    const sem5 = shortcuts.filter((s) => s.selection.semester === "5");
+    return [
+      { label: "Semester 1 (Cycles)", items: sem1 },
+      { label: "Semester 3 (Branches)", items: sem3 },
+      { label: "Semester 5 (Branches)", items: sem5 },
+    ].filter((g) => g.items.length > 0);
+  }, [shortcuts]);
 
   const showToast = useCallback((message) => {
     setToast(message);
@@ -664,21 +685,38 @@ export default function GpaCalculator() {
     [targetEnabled, selectionReady, subjects, targetSgpa, weightage, targetStrategy]
   );
 
+  const plannerResult = useMemo(
+    () =>
+      calculateRequiredSemesterSGPA({
+        currentCgpa: planner?.currentCgpa,
+        targetCgpa: planner?.targetCgpa,
+        semester: planner?.semester,
+      }),
+    [planner]
+  );
+
   const activeEquiv = mode === "sgpa" ? sgpaResult.equivalentPct : cgpaResult.equivalentPct;
 
   const sessionLabel = useMemo(() => {
     if (!selectionReady) return "Select semester";
-    const b = BRANCH_OPTIONS.find((o) => o.value === selection.branch);
-    const s = SEMESTER_OPTIONS.find((o) => o.value === selection.semester);
-    return `${b?.shortLabel || selection.branch} · ${s?.label || `Sem ${selection.semester}`}`;
+    const s = SEMESTER_OPTIONS.find((o) => o.value === selection.semester)?.label || `Sem ${selection.semester}`;
+    if (isCycleSemester(selection.semester)) {
+      const c = CYCLE_OPTIONS.find((o) => o.value === selection.cycle)?.label || selection.cycle;
+      return `${s} · ${c} Cycle`;
+    }
+    const b = BRANCH_OPTIONS.find((o) => o.value === selection.branch)?.shortLabel || selection.branch;
+    return `${b} · ${s}`;
   }, [selection, selectionReady]);
 
   const fullSelectionLabel = useMemo(() => {
     if (!selectionReady) return "Custom semester";
-    const b = BRANCH_OPTIONS.find((o) => o.value === selection.branch)?.label || selection.branch;
     const s = SEMESTER_OPTIONS.find((o) => o.value === selection.semester)?.label || `Sem ${selection.semester}`;
-    const c = CYCLE_OPTIONS.find((o) => o.value === selection.cycle)?.shortLabel || selection.cycle;
-    return `${b} · ${s} · ${c}`;
+    if (isCycleSemester(selection.semester)) {
+      const c = CYCLE_OPTIONS.find((o) => o.value === selection.cycle)?.label || selection.cycle;
+      return `${s} · ${c} Cycle`;
+    }
+    const b = BRANCH_OPTIONS.find((o) => o.value === selection.branch)?.label || selection.branch;
+    return `${b} · ${s}`;
   }, [selection, selectionReady]);
 
   useEffect(() => {
@@ -764,22 +802,30 @@ export default function GpaCalculator() {
 
   const handleSelectionChange = (field, value) => {
     const nextSel = { ...selection, [field]: value };
+    if (field === "semester") {
+      nextSel.year = getYearForSemester(value);
+      if (isCycleSemester(value)) {
+        if (nextSel.cycle !== "chemistry" && nextSel.cycle !== "physics") nextSel.cycle = "";
+      } else {
+        nextSel.cycle = "regular";
+      }
+    }
     setExpandedCard(null);
     setOptionsModalId(null);
     setState((prev) => ({ ...prev, selection: nextSel }));
     if (isSelectionComplete(nextSel)) setPickerOpen(false);
   };
 
-  const handleQuickPick = (shortcutSel) => {
+  const handleQuickPick = (shortcutSel, title) => {
     setExpandedCard(null);
     setOptionsModalId(null);
     setState((prev) => ({ ...prev, selection: { ...shortcutSel } }));
-    showToast("Loaded semester courses");
+    setPickerOpen(false);
+    showToast(`Loaded ${title}`);
   };
 
   const updateSubject = (id, patch, options = {}) => {
     const updated = subjects.map((sub) => (sub.id === id ? { ...sub, ...patch } : sub));
-    // If Target SGPA is ON and user edits SEE manually, auto-pin this row so others redistribute live!
     const shouldSync = options.syncTarget !== false;
     commitSubjects(updated, id, targetSgpa, targetStrategy, shouldSync ? targetEnabled : false, weightage);
     if (!shouldSync) {
@@ -810,7 +856,6 @@ export default function GpaCalculator() {
 
   const handleTargetInputChange = (e) => {
     const raw = e.target.value;
-    // Allow empty string, partial decimal like "8.", or up to 2 decimal places
     if (raw !== "" && !/^\d*\.?\d{0,2}$/.test(raw)) return;
     if (raw !== "" && raw !== ".") {
       const n = Number(raw);
@@ -850,15 +895,23 @@ export default function GpaCalculator() {
       credits,
       hasSEE: Boolean(newCourse.hasSEE),
       inputMode: newCourse.hasSEE ? "components" : "marks",
+      internalEntryMode: "separate",
       marks: "",
       maxMarks: newCourse.hasSEE ? 100 : maxMarks,
       gradePoint: "",
       mse: "",
       mseMax: DEFAULT_COMPONENT_MAX.mseMax,
+      mseScale: DEFAULT_COMPONENT_MAX.mseScale,
       internals: "",
       internalsMax: DEFAULT_COMPONENT_MAX.internalsMax,
+      internalsScale: DEFAULT_COMPONENT_MAX.internalsScale,
+      combinedInternals: "",
       seePredicted: "",
       seeMax: DEFAULT_COMPONENT_MAX.seeMax,
+      seeScale: DEFAULT_COMPONENT_MAX.seeScale,
+      modules: DEFAULT_COMPONENT_MAX.modules,
+      marksPerModule: DEFAULT_COMPONENT_MAX.marksPerModule,
+      targetGrade: "",
       isAudit: false,
       excludedGrade: "",
       seeLocked: false,
@@ -1008,21 +1061,19 @@ export default function GpaCalculator() {
 
   const activeGpa = mode === "sgpa" ? sgpaResult.sgpa : cgpaResult.cgpa;
   const activeMilestone = mode === "sgpa" ? sgpaResult.milestone : cgpaResult.milestone;
-  const isHighAchiever = activeGpa !== null && activeGpa >= 9.0;
   const isEmptyCourseList = selectionReady && subjects.length === 0;
   const modalSubject = optionsModalId ? subjects.find((s) => s.id === optionsModalId) : null;
   const modalOutcome = modalSubject ? sgpaResult.outcomes[modalSubject.id] : null;
 
   return (
     <div className="gpa-page">
-      {/* Compact Hero */}
+      {/* Clean Monochrome Hero matching Browse Papers & AttendanceCalculator */}
       <section className="gpa-hero">
-        <div className="gpa-hero-aurora" aria-hidden="true" />
         <div className="gpa-hero-inner">
           <div className="gpa-hero-top">
             <div>
-              <h1>SGPA <span>&amp;</span> CGPA</h1>
-              <p>Click any course card for live grade-threshold sliders.</p>
+              <h1>SGPA <span>&amp;</span> CGPA Calculator</h1>
+              <p>DSU curriculum powered by EaseGPA data. Supports plus-sum inputs (e.g. 9+5+8+8), combined internals &amp; module targets.</p>
             </div>
 
             <div className="gpa-mode-switch" role="tablist" aria-label="Calculator mode">
@@ -1052,17 +1103,15 @@ export default function GpaCalculator() {
 
       {/* 30 / 70 Two-Column Workspace */}
       <div className="gpa-workspace">
-        {/* LEFT STICKY SIDEBAR (30%) */}
+        {/* LEFT STICKY SIDEBAR */}
         <aside className="gpa-sidebar">
-          {/* Big Central SGPA / CGPA Card */}
-          <section className={isHighAchiever ? "gpa-center-card milestone-shine" : "gpa-center-card"} aria-live="polite">
+          <section className="gpa-center-card" aria-live="polite">
             <MainRadialGauge
               value={activeGpa}
               label={mode === "sgpa" ? "SGPA" : "CGPA"}
               milestone={activeMilestone}
             />
 
-            {/* Subtle secondary credits & equivalent % line */}
             <p className="gpa-sub-metrics">
               {mode === "sgpa"
                 ? `${sgpaResult.totalCredits}/${sgpaResult.registeredCredits} cr`
@@ -1071,7 +1120,6 @@ export default function GpaCalculator() {
               {activeEquiv !== null ? `${activeEquiv.toFixed(1)}% equiv.` : "0.0% equiv."}
             </p>
 
-            {/* Grade Distribution Bar + Credits per Grade */}
             {mode === "sgpa" ? (
               <div className="gpa-dist-block">
                 {sgpaResult.breakdown.length > 0 ? (
@@ -1110,7 +1158,6 @@ export default function GpaCalculator() {
               </p>
             )}
 
-            {/* 4 Clean Buttons: Import, Export, Reset, Target */}
             <div className="gpa-card-actions">
               <input
                 ref={importInputRef}
@@ -1143,9 +1190,7 @@ export default function GpaCalculator() {
             </div>
           </section>
 
-          {/* Controls Card (Semester + Live Target SGPA + Add Course) */}
           <section className="gpa-side-controls">
-            {/* Inline Expandable Semester Picker (Zero Floating Z-Index Issues!) */}
             <button
               type="button"
               className="gpa-side-row-btn"
@@ -1164,25 +1209,7 @@ export default function GpaCalculator() {
                 <div className="gpa-picker-inner">
                   <div className="gpa-pop-grid-2">
                     <label className="gpa-pop-field">
-                      <span>Branch</span>
-                      <select value={selection.branch} onChange={(e) => handleSelectionChange("branch", e.target.value)}>
-                        <option value="">Choose…</option>
-                        {BRANCH_OPTIONS.map((o) => (
-                          <option key={o.value} value={o.value}>{o.label}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="gpa-pop-field">
-                      <span>Year</span>
-                      <select value={selection.year} onChange={(e) => handleSelectionChange("year", e.target.value)}>
-                        <option value="">Choose…</option>
-                        {YEAR_OPTIONS.map((o) => (
-                          <option key={o.value} value={o.value}>{o.label}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="gpa-pop-field">
-                      <span>Sem</span>
+                      <span>Semester</span>
                       <select value={selection.semester} onChange={(e) => handleSelectionChange("semester", e.target.value)}>
                         <option value="">Choose…</option>
                         {SEMESTER_OPTIONS.map((o) => (
@@ -1190,15 +1217,27 @@ export default function GpaCalculator() {
                         ))}
                       </select>
                     </label>
-                    <label className="gpa-pop-field">
-                      <span>Cycle</span>
-                      <select value={selection.cycle} onChange={(e) => handleSelectionChange("cycle", e.target.value)}>
-                        <option value="">Choose…</option>
-                        {CYCLE_OPTIONS.map((o) => (
-                          <option key={o.value} value={o.value}>{o.label}</option>
-                        ))}
-                      </select>
-                    </label>
+
+                    {isCycleSem ? (
+                      <label className="gpa-pop-field">
+                        <span>Cycle</span>
+                        <select value={selection.cycle} onChange={(e) => handleSelectionChange("cycle", e.target.value)}>
+                          <option value="">Choose…</option>
+                          <option value="chemistry">Chemistry</option>
+                          <option value="physics">Physics</option>
+                        </select>
+                      </label>
+                    ) : (
+                      <label className="gpa-pop-field">
+                        <span>Branch</span>
+                        <select value={selection.branch} onChange={(e) => handleSelectionChange("branch", e.target.value)}>
+                          <option value="">Choose…</option>
+                          {BRANCH_OPTIONS.map((o) => (
+                            <option key={o.value} value={o.value}>{o.label}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
                   </div>
 
                   <label className="gpa-pop-field">
@@ -1280,7 +1319,6 @@ export default function GpaCalculator() {
 
             <div className="gpa-side-divider" />
 
-            {/* Live Target SGPA Auto-Sync Toggle */}
             <div className="gpa-target-section">
               <div className="gpa-target-head">
                 <span className="gpa-target-title"><Target size={14} /> Target SGPA</span>
@@ -1343,7 +1381,7 @@ export default function GpaCalculator() {
 
                     <p className="gpa-target-hint">
                       {targetResult?.status === "needs-internals" || targetResult?.status === "incomplete-internals"
-                        ? `Enter MSE & INT on ${targetResult.missingCount} more SEE course${targetResult.missingCount === 1 ? "" : "s"}.`
+                        ? `Enter MSE & INT (or Combined) on ${targetResult.missingCount} more SEE course${targetResult.missingCount === 1 ? "" : "s"}.`
                         : "Updates unlocked SEE live. Edit or lock any SEE to pin it."}
                     </p>
                   </div>
@@ -1369,7 +1407,7 @@ export default function GpaCalculator() {
           </section>
         </aside>
 
-        {/* RIGHT MAIN COLUMN (70%) */}
+        {/* RIGHT MAIN COLUMN */}
         <div className="gpa-main-col">
           {mode === "sgpa" ? (
             <>
@@ -1377,17 +1415,27 @@ export default function GpaCalculator() {
                 <section className="gpa-empty-state">
                   <div className="gpa-empty-icon"><GraduationCap size={24} /></div>
                   <h3>Choose your semester</h3>
-                  <p>Select your branch, year, semester, and cycle on the left to load your courses.</p>
-                  {shortcuts.length > 0 && (
-                    <div className="gpa-shortcuts">
-                      <span>Quick load:</span>
-                      {shortcuts.map((sc) => (
-                        <button key={sc.key} type="button" className="gpa-chip" onClick={() => handleQuickPick(sc.selection)}>
-                          {sc.title} ({sc.courseCount})
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  <p>Pick a cycle (Sem 1) or branch (Sem 3 / Sem 5) below, or use the selector on the left.</p>
+                  <div className="gpa-shortcut-groups">
+                    {groupedShortcuts.map((group) => (
+                      <div key={group.label} className="gpa-shortcut-group">
+                        <span className="gpa-shortcut-label">{group.label}</span>
+                        <div className="gpa-shortcuts">
+                          {group.items.map((sc) => (
+                            <button
+                              key={sc.key}
+                              type="button"
+                              className="gpa-chip"
+                              onClick={() => handleQuickPick(sc.selection, sc.title)}
+                            >
+                              {sc.title.replace(/^Sem \d+ · /, "").replace(/ · Sem \d+$/, "")}
+                              <small>{sc.totalCredits} cr</small>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </section>
               ) : isEmptyCourseList ? (
                 <section className="gpa-empty-state">
@@ -1449,6 +1497,10 @@ export default function GpaCalculator() {
                     if (!outcome) return null;
 
                     const isComponentMode = outcome.mode === "components" && sub.hasSEE;
+                    const isCombined = isComponentMode && sub.internalEntryMode === "combined";
+                    const effWeight = getSubjectWeightage(sub, weightage);
+                    const effNorm = getNormalizedWeights(effWeight);
+                    const combinedMax = round2(effNorm.mse + effNorm.internals);
                     const targetAlloc = targetEnabled ? targetResult?.allocations?.[sub.id] : null;
                     const weightImpact = getSubjectWeightImpact(
                       outcome.credits,
@@ -1464,6 +1516,16 @@ export default function GpaCalculator() {
                     const intMax = Number(sub.internalsMax) || 40;
                     const seeMax = Math.max(1, Number(sub.seeMax) || 80);
                     const marksMax = Math.max(1, Number(sub.maxMarks) || 100);
+
+                    const mseExprSum = typeof sub.mse === "string" && sub.mse.includes("+") ? parseMarkExpression(sub.mse) : null;
+                    const intExprSum = typeof sub.internals === "string" && sub.internals.includes("+") ? parseMarkExpression(sub.internals) : null;
+                    const combExprSum = typeof sub.combinedInternals === "string" && sub.combinedInternals.includes("+") ? parseMarkExpression(sub.combinedInternals) : null;
+                    const marksExprSum = typeof sub.marks === "string" && sub.marks.includes("+") ? parseMarkExpression(sub.marks) : null;
+
+                    const modulePlan =
+                      isComponentMode && sub.targetGrade
+                        ? computeModulesToStudy(sub, sub.targetGrade, weightage)
+                        : null;
 
                     const toggleCardSummary = () => {
                       setExpandedCard((curr) =>
@@ -1512,6 +1574,14 @@ export default function GpaCalculator() {
                             <div className="gpa-row-sub">
                               {sub.code && <span>{sub.code}</span>}
                               <span>{sub.code ? "· " : ""}{sub.credits} cr</span>
+                              {isComponentMode && (
+                                <span className="gpa-split-tag">
+                                  {round2(effNorm.mse)}/{round2(effNorm.internals)}/{round2(effNorm.see)}
+                                </span>
+                              )}
+                              {!sub.hasSEE && (
+                                <span className="gpa-split-tag">Int /{marksMax}</span>
+                              )}
                               {outcome.hasScore && outcome.percentage !== null && (
                                 <span className="gpa-total-inline">· {outcome.percentage.toFixed(1)}%</span>
                               )}
@@ -1520,48 +1590,83 @@ export default function GpaCalculator() {
                             </div>
                           </div>
 
-                          {/* Stop propagation so clicking inputs/buttons focuses just that field */}
                           <div className="gpa-row-right" onClick={(e) => e.stopPropagation()}>
                             {isComponentMode ? (
                               <div className="gpa-tri-marks">
-                                <label className={expandedMode === "mse" ? "gpa-mini-input active" : "gpa-mini-input"}>
-                                  <span>MSE</span>
-                                  <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    placeholder={`/${mseMax}`}
-                                    aria-label={`Mid Sem marks for ${sub.name}`}
-                                    value={sub.mse}
-                                    onFocus={() => setExpandedCard({ id: sub.id, mode: "mse" })}
-                                    onClick={() => setExpandedCard({ id: sub.id, mode: "mse" })}
-                                    onChange={(e) => {
-                                      const raw = e.target.value;
-                                      if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
-                                      updateSubject(sub.id, {
-                                        mse: raw === "" ? "" : Number(raw) > mseMax ? String(mseMax) : raw,
-                                      });
-                                    }}
-                                  />
-                                </label>
-                                <label className={expandedMode === "internals" ? "gpa-mini-input active" : "gpa-mini-input"}>
-                                  <span>INT</span>
-                                  <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    placeholder={`/${intMax}`}
-                                    aria-label={`Internal marks for ${sub.name}`}
-                                    value={sub.internals}
-                                    onFocus={() => setExpandedCard({ id: sub.id, mode: "internals" })}
-                                    onClick={() => setExpandedCard({ id: sub.id, mode: "internals" })}
-                                    onChange={(e) => {
-                                      const raw = e.target.value;
-                                      if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
-                                      updateSubject(sub.id, {
-                                        internals: raw === "" ? "" : Number(raw) > intMax ? String(intMax) : raw,
-                                      });
-                                    }}
-                                  />
-                                </label>
+                                {isCombined ? (
+                                  <label className={expandedMode === "combinedInternals" ? "gpa-mini-input wide active" : "gpa-mini-input wide"}>
+                                    <span>CIA/{combinedMax}</span>
+                                    <input
+                                      type="text"
+                                      inputMode="decimal"
+                                      placeholder={`/${combinedMax}`}
+                                      aria-label={`Combined internals for ${sub.name}`}
+                                      value={sub.combinedInternals || ""}
+                                      onFocus={() => setExpandedCard({ id: sub.id, mode: "combinedInternals" })}
+                                      onClick={() => setExpandedCard({ id: sub.id, mode: "combinedInternals" })}
+                                      onChange={(e) => {
+                                        const raw = e.target.value;
+                                        if (!isValidMarkExpression(raw)) return;
+                                        const val = parseMarkExpression(raw);
+                                        if (!raw.includes("+") && val !== null && val > combinedMax) {
+                                          updateSubject(sub.id, { combinedInternals: String(combinedMax) });
+                                          return;
+                                        }
+                                        updateSubject(sub.id, { combinedInternals: raw });
+                                      }}
+                                    />
+                                    {combExprSum !== null && <em className="gpa-expr-sum">= {Math.min(combinedMax, combExprSum)}</em>}
+                                  </label>
+                                ) : (
+                                  <>
+                                    <label className={expandedMode === "mse" ? "gpa-mini-input active" : "gpa-mini-input"}>
+                                      <span>MSE</span>
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        placeholder={`/${mseMax}`}
+                                        aria-label={`Mid Sem marks for ${sub.name}`}
+                                        value={sub.mse}
+                                        onFocus={() => setExpandedCard({ id: sub.id, mode: "mse" })}
+                                        onClick={() => setExpandedCard({ id: sub.id, mode: "mse" })}
+                                        onChange={(e) => {
+                                          const raw = e.target.value;
+                                          if (!isValidMarkExpression(raw)) return;
+                                          const val = parseMarkExpression(raw);
+                                          if (!raw.includes("+") && val !== null && val > mseMax) {
+                                            updateSubject(sub.id, { mse: String(mseMax) });
+                                            return;
+                                          }
+                                          updateSubject(sub.id, { mse: raw });
+                                        }}
+                                      />
+                                      {mseExprSum !== null && <em className="gpa-expr-sum">= {Math.min(mseMax, mseExprSum)}</em>}
+                                    </label>
+                                    <label className={expandedMode === "internals" ? "gpa-mini-input active" : "gpa-mini-input"}>
+                                      <span>CIA</span>
+                                      <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        placeholder={`/${intMax}`}
+                                        aria-label={`Internal marks for ${sub.name}`}
+                                        value={sub.internals}
+                                        onFocus={() => setExpandedCard({ id: sub.id, mode: "internals" })}
+                                        onClick={() => setExpandedCard({ id: sub.id, mode: "internals" })}
+                                        onChange={(e) => {
+                                          const raw = e.target.value;
+                                          if (!isValidMarkExpression(raw)) return;
+                                          const val = parseMarkExpression(raw);
+                                          if (!raw.includes("+") && val !== null && val > intMax) {
+                                            updateSubject(sub.id, { internals: String(intMax) });
+                                            return;
+                                          }
+                                          updateSubject(sub.id, { internals: raw });
+                                        }}
+                                      />
+                                      {intExprSum !== null && <em className="gpa-expr-sum">= {Math.min(intMax, intExprSum)}</em>}
+                                    </label>
+                                  </>
+                                )}
                                 <label className={expandedMode === "seePredicted" ? "gpa-mini-input accent active" : "gpa-mini-input accent"}>
                                   <span>SEE</span>
                                   <input
@@ -1574,9 +1679,9 @@ export default function GpaCalculator() {
                                     onClick={() => setExpandedCard({ id: sub.id, mode: "seePredicted" })}
                                     onChange={(e) => {
                                       const raw = e.target.value;
-                                      if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
-                                      const val = raw === "" ? "" : Number(raw) > seeMax ? String(seeMax) : raw;
-                                      // Auto-pin when Target SGPA is ON so other subjects redistribute live!
+                                      if (!isValidMarkExpression(raw)) return;
+                                      const parsed = parseMarkExpression(raw);
+                                      const val = !raw.includes("+") && parsed !== null && parsed > seeMax ? String(seeMax) : raw;
                                       if (targetEnabled) {
                                         updateSubject(sub.id, { seePredicted: val, seeLocked: val !== "" });
                                       } else {
@@ -1614,25 +1719,31 @@ export default function GpaCalculator() {
                                 <span>GP</span>
                               </label>
                             ) : (
-                              <label className={expandedMode === "marks" ? "gpa-score-box active" : "gpa-score-box"}>
-                                <input
-                                  type="text"
-                                  inputMode="decimal"
-                                  placeholder="—"
-                                  aria-label={`Marks out of ${marksMax} for ${sub.name}`}
-                                  value={sub.marks}
-                                  onFocus={() => setExpandedCard({ id: sub.id, mode: "marks" })}
-                                  onClick={() => setExpandedCard({ id: sub.id, mode: "marks" })}
-                                  onChange={(e) => {
-                                    const raw = e.target.value;
-                                    if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
-                                    updateSubject(sub.id, {
-                                      marks: raw === "" ? "" : Number(raw) > marksMax ? String(marksMax) : raw,
-                                    });
-                                  }}
-                                />
-                                <span>/{marksMax}</span>
-                              </label>
+                              <div className="gpa-marks-col">
+                                <label className={expandedMode === "marks" ? "gpa-score-box active" : "gpa-score-box"}>
+                                  <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    placeholder="—"
+                                    aria-label={`Marks out of ${marksMax} for ${sub.name}`}
+                                    value={sub.marks}
+                                    onFocus={() => setExpandedCard({ id: sub.id, mode: "marks" })}
+                                    onClick={() => setExpandedCard({ id: sub.id, mode: "marks" })}
+                                    onChange={(e) => {
+                                      const raw = e.target.value;
+                                      if (!isValidMarkExpression(raw)) return;
+                                      const parsed = parseMarkExpression(raw);
+                                      if (!raw.includes("+") && parsed !== null && parsed > marksMax) {
+                                        updateSubject(sub.id, { marks: String(marksMax) });
+                                        return;
+                                      }
+                                      updateSubject(sub.id, { marks: raw });
+                                    }}
+                                  />
+                                  <span>/{marksMax}</span>
+                                </label>
+                                {marksExprSum !== null && <em className="gpa-expr-sum">= {Math.min(marksMax, marksExprSum)}</em>}
+                              </div>
                             )}
 
                             <button
@@ -1649,13 +1760,35 @@ export default function GpaCalculator() {
                           </div>
                         </div>
 
-                        {/* Expandable Card Summary (all 3 sliders) OR Single Field Slider */}
+                        {/* Expandable Drawer: Internal Entry Toggle, Dynamic Sliders & Min. Modules to Study */}
                         {expandedMode && (
                           <div className="gpa-drawer" onClick={(e) => e.stopPropagation()}>
-                            {isComponentMode && (expandedMode === "summary" || expandedMode === "mse") && (
+                            {isComponentMode && (
+                              <div className="gpa-drawer-top">
+                                <div className="gpa-entry-toggle" role="group" aria-label="Internal marks entry mode">
+                                  <button
+                                    type="button"
+                                    className={!isCombined ? "active" : ""}
+                                    onClick={() => updateSubject(sub.id, { internalEntryMode: "separate" })}
+                                  >
+                                    MSE + CIA
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={isCombined ? "active" : ""}
+                                    onClick={() => updateSubject(sub.id, { internalEntryMode: "combined" })}
+                                  >
+                                    Combined /{combinedMax}
+                                  </button>
+                                </div>
+                                <span className="gpa-expr-hint">Tip: type sums like 9+5+8+8</span>
+                              </div>
+                            )}
+
+                            {isComponentMode && !isCombined && (expandedMode === "summary" || expandedMode === "mse") && (
                               <DynamicGradeSlider
                                 label="Mid Sem (MSE)"
-                                weightLabel={`${round2(normalizedWeights.mse)}%`}
+                                weightLabel={`${round2(effNorm.mse)}%`}
                                 value={sub.mse}
                                 max={mseMax}
                                 step={0.5}
@@ -1664,10 +1797,10 @@ export default function GpaCalculator() {
                               />
                             )}
 
-                            {isComponentMode && (expandedMode === "summary" || expandedMode === "internals") && (
+                            {isComponentMode && !isCombined && (expandedMode === "summary" || expandedMode === "internals") && (
                               <DynamicGradeSlider
-                                label="Internals (INT)"
-                                weightLabel={`${round2(normalizedWeights.internals)}%`}
+                                label="Internals (CIA)"
+                                weightLabel={`${round2(effNorm.internals)}%`}
                                 value={sub.internals}
                                 max={intMax}
                                 step={0.5}
@@ -1676,10 +1809,22 @@ export default function GpaCalculator() {
                               />
                             )}
 
+                            {isComponentMode && isCombined && (expandedMode === "summary" || expandedMode === "combinedInternals") && (
+                              <DynamicGradeSlider
+                                label="Combined Internals"
+                                weightLabel={`${combinedMax}%`}
+                                value={sub.combinedInternals || ""}
+                                max={combinedMax}
+                                step={0.5}
+                                ticks={computeFieldGradeTicks(sub, "combinedInternals", weightage)}
+                                onChange={(val) => updateSubject(sub.id, { combinedInternals: val })}
+                              />
+                            )}
+
                             {isComponentMode && (expandedMode === "summary" || expandedMode === "seePredicted") && (
                               <DynamicGradeSlider
                                 label="End Sem (SEE)"
-                                weightLabel={`${round2(normalizedWeights.see)}%`}
+                                weightLabel={`${round2(effNorm.see)}%`}
                                 value={sub.seePredicted}
                                 max={seeMax}
                                 step={1}
@@ -1703,10 +1848,74 @@ export default function GpaCalculator() {
                               />
                             )}
 
+                            {/* EaseGPA: Target Grade & Min. Modules to Study */}
+                            {isComponentMode && (
+                              <div className="gpa-module-planner">
+                                <div className="gpa-module-head">
+                                  <span className="gpa-module-title">
+                                    <BookOpen size={13} /> Target Grade &amp; Min. Modules
+                                  </span>
+                                  <div className="gpa-grade-pills" role="group" aria-label={`Target grade for ${sub.name}`}>
+                                    {TARGET_GRADE_BANDS.map((band) => (
+                                      <button
+                                        key={band.grade}
+                                        type="button"
+                                        className={sub.targetGrade === band.grade ? "active" : ""}
+                                        onClick={() =>
+                                          updateSubject(
+                                            sub.id,
+                                            { targetGrade: sub.targetGrade === band.grade ? "" : band.grade },
+                                            { syncTarget: false }
+                                          )
+                                        }
+                                      >
+                                        {band.grade}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                {modulePlan && (
+                                  <div className={`gpa-module-body ${modulePlan.alreadySecured ? "ok" : modulePlan.reachable ? "info" : "warn"}`}>
+                                    <div className="gpa-module-stats">
+                                      {modulePlan.alreadySecured ? (
+                                        <span><strong>{modulePlan.grade}</strong> already secured from internals ({modulePlan.internalContrib.toFixed(1)}/{modulePlan.internalMax})!</span>
+                                      ) : !modulePlan.reachable ? (
+                                        <span><strong>{modulePlan.grade}</strong> unreachable even with {modulePlan.seeMax}/{modulePlan.seeMax} in SEE.</span>
+                                      ) : (
+                                        <span>
+                                          Need <strong>{modulePlan.seeActual}/{modulePlan.seeMax}</strong> in SEE ({modulePlan.seeNeededScaled.toFixed(1)}/{modulePlan.seeScale} scaled) · ~<strong>{modulePlan.perModule}</strong>/module · Min <strong>{modulePlan.minModules}</strong> of {modulePlan.modules} modules
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="gpa-module-strip">
+                                      {modulePlan.moduleList.map((m) => (
+                                        <span
+                                          key={m.label}
+                                          className={`gpa-mod-pill ${m.required ? "req" : m.skipped ? "skip" : ""}`}
+                                          title={
+                                            m.required
+                                              ? `${m.label}${m.isMsePrep ? " (MSE prep)" : ""}: target ${m.marksTarget}/${modulePlan.marksPerModule}`
+                                              : `${m.label}: can skip`
+                                          }
+                                        >
+                                          {m.label}
+                                          {m.isMsePrep && <small>MSE</small>}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
                             <div className="gpa-drawer-foot">
                               {isComponentMode && outcome.component?.hasAny ? (
                                 <span className="gpa-contrib-mini">
-                                  {outcome.component.mseContrib.toFixed(1)} + {outcome.component.internalsContrib.toFixed(1)} + {outcome.component.seeContrib.toFixed(1)} = <strong>{outcome.component.totalPct.toFixed(1)}% ({outcome.grade})</strong>
+                                  {isCombined
+                                    ? `${outcome.component.fixedContrib.toFixed(1)} (CIA) + ${outcome.component.seeContrib.toFixed(1)} (SEE) = `
+                                    : `${outcome.component.mseContrib.toFixed(1)} + ${outcome.component.internalsContrib.toFixed(1)} + ${outcome.component.seeContrib.toFixed(1)} = `}
+                                  <strong>{outcome.component.totalPct.toFixed(1)}% ({outcome.grade})</strong>
                                 </span>
                               ) : outcome.hasScore && outcome.percentage !== null ? (
                                 <span className="gpa-contrib-mini">
@@ -1743,120 +1952,238 @@ export default function GpaCalculator() {
               )}
             </>
           ) : (
-            /* CGPA Mode */
-            <section className="gpa-cgpa-card">
-              <div className="gpa-cgpa-top">
-                <div>
-                  <h2>Completed Semesters</h2>
-                  <p>Enter past semesters with just total credits and SGPA.</p>
-                </div>
-                <label className="gpa-live-toggle">
-                  <input
-                    type="checkbox"
-                    checked={includeLiveSemester}
-                    onChange={(e) => setState((prev) => ({ ...prev, includeLiveSemester: e.target.checked }))}
-                  />
-                  <span>Include live semester {sgpaResult.hasAnyScore ? `(${sgpaResult.sgpa.toFixed(2)})` : ""}</span>
-                </label>
-              </div>
-
-              <SemesterTrendChart rows={cgpaResult.rows} />
-
-              <div className="gpa-sem-list">
-                {completedSemesters.map((sem) => (
-                  <div className="gpa-sem-row" key={sem.id}>
-                    <input
-                      type="text"
-                      className="gpa-sem-name"
-                      value={sem.label}
-                      onChange={(e) => updateCompletedSem(sem.id, { label: e.target.value })}
-                    />
-                    <label className="gpa-score-box">
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={sem.credits}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
-                          updateCompletedSem(sem.id, { credits: raw === "" ? "" : raw });
-                        }}
-                      />
-                      <span>cr</span>
-                    </label>
-                    <label className="gpa-score-box">
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={sem.sgpa}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
-                          updateCompletedSem(sem.id, {
-                            sgpa: raw === "" ? "" : Number(raw) > 10 ? "10" : raw,
-                          });
-                        }}
-                      />
-                      <span>SGPA</span>
-                    </label>
+            <>
+              {/* EaseGPA: CGPA Target Planner (Required Semester SGPA) */}
+              <section className="gpa-planner-card">
+                <div className="gpa-cgpa-top">
+                  <div>
+                    <h2>CGPA Target Planner</h2>
+                    <p>Find the exact SGPA you need this semester to hit your target CGPA.</p>
+                  </div>
+                  {cgpaResult.hasAnyScore && (
                     <button
                       type="button"
-                      className="gpa-more-btn danger"
-                      aria-label={`Remove ${sem.label}`}
-                      onClick={() => removeCompletedSem(sem)}
+                      className="gpa-tool-btn"
+                      onClick={() =>
+                        setState((prev) => ({
+                          ...prev,
+                          planner: {
+                            ...prev.planner,
+                            currentCgpa: cgpaResult.cgpa.toFixed(2),
+                          },
+                        }))
+                      }
                     >
-                      <Trash2 size={15} />
+                      Use current ({cgpaResult.cgpa.toFixed(2)})
                     </button>
-                  </div>
-                ))}
+                  )}
+                </div>
 
-                {includeLiveSemester && sgpaResult.hasAnyScore && (
-                  <div className="gpa-sem-row live">
-                    <div className="gpa-sem-live-label">
-                      <strong>{activeSemLabel}</strong>
-                      <span>Pulled live from SGPA tab</span>
+                <div className="gpa-planner-grid">
+                  <label className="gpa-pop-field">
+                    <span>Current Semester</span>
+                    <select
+                      value={planner?.semester || "3"}
+                      onChange={(e) =>
+                        setState((prev) => ({
+                          ...prev,
+                          planner: { ...prev.planner, semester: e.target.value },
+                        }))
+                      }
+                    >
+                      {SEMESTER_OPTIONS.map((s) => (
+                        <option key={s.value} value={s.value}>{s.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="gpa-pop-field">
+                    <span>Current CGPA {planner?.semester === "1" ? "(not needed)" : ""}</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="e.g. 8.20"
+                      disabled={planner?.semester === "1"}
+                      value={planner?.semester === "1" ? "" : planner?.currentCgpa || ""}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw !== "" && !/^\d*\.?\d{0,2}$/.test(raw)) return;
+                        if (raw !== "" && raw !== "." && Number(raw) > 10) return;
+                        setState((prev) => ({
+                          ...prev,
+                          planner: { ...prev.planner, currentCgpa: raw },
+                        }));
+                      }}
+                    />
+                  </label>
+                  <label className="gpa-pop-field">
+                    <span>Target CGPA</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="e.g. 8.50"
+                      value={planner?.targetCgpa || ""}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw !== "" && !/^\d*\.?\d{0,2}$/.test(raw)) return;
+                        if (raw !== "" && raw !== "." && Number(raw) > 10) return;
+                        setState((prev) => ({
+                          ...prev,
+                          planner: { ...prev.planner, targetCgpa: raw },
+                        }));
+                      }}
+                    />
+                  </label>
+                </div>
+
+                {plannerResult && (
+                  <div
+                    className={`gpa-planner-result ${
+                      plannerResult.alreadyMet
+                        ? "ok"
+                        : plannerResult.achievable
+                          ? "info"
+                          : "warn"
+                    }`}
+                  >
+                    <div>
+                      <span className="gpa-planner-kicker">Required Semester SGPA</span>
+                      <strong>
+                        {plannerResult.alreadyMet
+                          ? "0.00 (Already met)"
+                          : plannerResult.achievable
+                            ? `${plannerResult.requiredSgpa.toFixed(2)} / 10.00`
+                            : `${plannerResult.requiredSgpa.toFixed(2)} (Unreachable)`}
+                      </strong>
                     </div>
-                    <span className="gpa-sem-live-stat">{sgpaResult.totalCredits} cr</span>
-                    <strong className="gpa-sem-live-stat gpa">{sgpaResult.sgpa.toFixed(2)}</strong>
+                    <div className="gpa-planner-meta">
+                      <span>Max possible CGPA: <strong>{plannerResult.maxPossibleCgpa.toFixed(2)}</strong></span>
+                      <span className={`gpa-t-badge ${plannerResult.achievable ? "ok" : "warn"}`}>
+                        {plannerResult.alreadyMet
+                          ? "On track"
+                          : plannerResult.achievable
+                            ? "Achievable"
+                            : "Needs >10.00"}
+                      </span>
+                    </div>
                   </div>
                 )}
-              </div>
+              </section>
 
-              <form className="gpa-add-sem" onSubmit={handleAddCompletedSem}>
-                <input
-                  type="text"
-                  placeholder="Semester 1"
-                  value={newSem.label}
-                  onChange={(e) => setNewSem((p) => ({ ...p, label: e.target.value }))}
-                />
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  placeholder="Credits"
-                  value={newSem.credits}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
-                    setNewSem((p) => ({ ...p, credits: raw }));
-                  }}
-                />
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  placeholder="SGPA (0–10)"
-                  value={newSem.sgpa}
-                  onChange={(e) => {
-                    const raw = e.target.value;
-                    if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
-                    setNewSem((p) => ({ ...p, sgpa: Number(raw) > 10 ? "10" : raw }));
-                  }}
-                />
-                <button type="submit" className="gpa-add-primary">
-                  <Plus size={15} /> Add
-                </button>
-              </form>
-              {semError && <p className="gpa-form-error" role="alert">{semError}</p>}
-            </section>
+              {/* Completed Semesters (Weighted CGPA) */}
+              <section className="gpa-cgpa-card">
+                <div className="gpa-cgpa-top">
+                  <div>
+                    <h2>Completed Semesters</h2>
+                    <p>Enter past semesters with total credits and SGPA for exact credit-weighted CGPA.</p>
+                  </div>
+                  <label className="gpa-live-toggle">
+                    <input
+                      type="checkbox"
+                      checked={includeLiveSemester}
+                      onChange={(e) => setState((prev) => ({ ...prev, includeLiveSemester: e.target.checked }))}
+                    />
+                    <span>Include live semester {sgpaResult.hasAnyScore ? `(${sgpaResult.sgpa.toFixed(2)})` : ""}</span>
+                  </label>
+                </div>
+
+                <SemesterTrendChart rows={cgpaResult.rows} />
+
+                <div className="gpa-sem-list">
+                  {completedSemesters.map((sem) => (
+                    <div className="gpa-sem-row" key={sem.id}>
+                      <input
+                        type="text"
+                        className="gpa-sem-name"
+                        value={sem.label}
+                        onChange={(e) => updateCompletedSem(sem.id, { label: e.target.value })}
+                      />
+                      <label className="gpa-score-box">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={sem.credits}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
+                            updateCompletedSem(sem.id, { credits: raw === "" ? "" : raw });
+                          }}
+                        />
+                        <span>cr</span>
+                      </label>
+                      <label className="gpa-score-box">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={sem.sgpa}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
+                            updateCompletedSem(sem.id, {
+                              sgpa: raw === "" ? "" : Number(raw) > 10 ? "10" : raw,
+                            });
+                          }}
+                        />
+                        <span>SGPA</span>
+                      </label>
+                      <button
+                        type="button"
+                        className="gpa-more-btn danger"
+                        aria-label={`Remove ${sem.label}`}
+                        onClick={() => removeCompletedSem(sem)}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  ))}
+
+                  {includeLiveSemester && sgpaResult.hasAnyScore && (
+                    <div className="gpa-sem-row live">
+                      <div className="gpa-sem-live-label">
+                        <strong>{activeSemLabel}</strong>
+                        <span>Pulled live from SGPA tab</span>
+                      </div>
+                      <span className="gpa-sem-live-stat">{sgpaResult.totalCredits} cr</span>
+                      <strong className="gpa-sem-live-stat gpa">{sgpaResult.sgpa.toFixed(2)}</strong>
+                    </div>
+                  )}
+                </div>
+
+                <form className="gpa-add-sem" onSubmit={handleAddCompletedSem}>
+                  <input
+                    type="text"
+                    placeholder="Semester 1"
+                    value={newSem.label}
+                    onChange={(e) => setNewSem((p) => ({ ...p, label: e.target.value }))}
+                  />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Credits"
+                    value={newSem.credits}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
+                      setNewSem((p) => ({ ...p, credits: raw }));
+                    }}
+                  />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="SGPA (0–10)"
+                    value={newSem.sgpa}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw !== "" && !/^\d*\.?\d*$/.test(raw)) return;
+                      setNewSem((p) => ({ ...p, sgpa: Number(raw) > 10 ? "10" : raw }));
+                    }}
+                  />
+                  <button type="submit" className="gpa-add-primary">
+                    <Plus size={15} /> Add
+                  </button>
+                </form>
+                {semError && <p className="gpa-form-error" role="alert">{semError}</p>}
+              </section>
+            </>
           )}
 
           {/* Grading Scale & Formula */}
@@ -1920,7 +2247,7 @@ export default function GpaCalculator() {
         </div>
       </div>
 
-      {/* Centered Course Options Modal — Zero Z-Index or Viewport Clipping! */}
+      {/* Course Options Modal */}
       {modalSubject && modalOutcome && (
         <div
           className="gpa-modal-backdrop"
@@ -2035,35 +2362,57 @@ export default function GpaCalculator() {
             )}
 
             {modalSubject.hasSEE && modalOutcome.mode === "components" && (
-              <div className="gpa-pop-field">
-                <span>Max marks (MSE / INT / SEE)</span>
-                <div className="gpa-pop-grid-3">
-                  <input
-                    type="number"
-                    min="1"
-                    max="200"
-                    aria-label="MSE max"
-                    value={Number(modalSubject.mseMax) || 40}
-                    onChange={(e) => updateSubject(modalSubject.id, { mseMax: Math.max(1, Number(e.target.value) || 40) })}
-                  />
-                  <input
-                    type="number"
-                    min="1"
-                    max="200"
-                    aria-label="Internals max"
-                    value={Number(modalSubject.internalsMax) || 40}
-                    onChange={(e) => updateSubject(modalSubject.id, { internalsMax: Math.max(1, Number(e.target.value) || 40) })}
-                  />
-                  <input
-                    type="number"
-                    min="1"
-                    max="200"
-                    aria-label="End Sem max"
-                    value={Number(modalSubject.seeMax) || 80}
-                    onChange={(e) => updateSubject(modalSubject.id, { seeMax: Math.max(1, Number(e.target.value) || 80) })}
-                  />
+              <>
+                <div className="gpa-pop-field">
+                  <span>Internal entry style</span>
+                  <div className="gpa-pop-seg">
+                    <button
+                      type="button"
+                      className={modalSubject.internalEntryMode !== "combined" ? "active" : ""}
+                      onClick={() => updateSubject(modalSubject.id, { internalEntryMode: "separate" })}
+                    >
+                      MSE + CIA
+                    </button>
+                    <button
+                      type="button"
+                      className={modalSubject.internalEntryMode === "combined" ? "active" : ""}
+                      onClick={() => updateSubject(modalSubject.id, { internalEntryMode: "combined" })}
+                    >
+                      Combined (/60)
+                    </button>
+                  </div>
                 </div>
-              </div>
+
+                <div className="gpa-pop-field">
+                  <span>Max marks (MSE / CIA / SEE)</span>
+                  <div className="gpa-pop-grid-3">
+                    <input
+                      type="number"
+                      min="1"
+                      max="200"
+                      aria-label="MSE max"
+                      value={Number(modalSubject.mseMax) || 40}
+                      onChange={(e) => updateSubject(modalSubject.id, { mseMax: Math.max(1, Number(e.target.value) || 40) })}
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      max="200"
+                      aria-label="Internals max"
+                      value={Number(modalSubject.internalsMax) || 40}
+                      onChange={(e) => updateSubject(modalSubject.id, { internalsMax: Math.max(1, Number(e.target.value) || 40) })}
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      max="200"
+                      aria-label="End Sem max"
+                      value={Number(modalSubject.seeMax) || 80}
+                      onChange={(e) => updateSubject(modalSubject.id, { seeMax: Math.max(1, Number(e.target.value) || 80) })}
+                    />
+                  </div>
+                </div>
+              </>
             )}
 
             <label className="gpa-pop-check">
@@ -2077,7 +2426,7 @@ export default function GpaCalculator() {
                   })
                 }
               />
-              <span>Includes End-Sem exam (MSE + INT + SEE)</span>
+              <span>Includes End-Sem exam (MSE + CIA + SEE)</span>
             </label>
 
             {confirmDelete ? (
@@ -2171,7 +2520,7 @@ export default function GpaCalculator() {
                 checked={newCourse.hasSEE}
                 onChange={(e) => setNewCourse((p) => ({ ...p, hasSEE: e.target.checked }))}
               />
-              <span>Includes End-Sem exam (MSE + INT + SEE)</span>
+              <span>Includes End-Sem exam (MSE + CIA + SEE)</span>
             </label>
 
             {!newCourse.hasSEE && (

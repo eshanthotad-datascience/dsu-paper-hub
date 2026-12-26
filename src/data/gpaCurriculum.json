@@ -1,6 +1,6 @@
 {
-  "schemaVersion": 2,
-  "description": "Declarative curriculum schema for the DSU SGPA/CGPA Calculator. Append new branches, years, semesters, cycles, or courses here without editing JS code. Do not store student marks in this file.",
+  "schemaVersion": 3,
+  "description": "Declarative curriculum schema for the DSU SGPA/CGPA Calculator aligned with EaseGPA. Supports per-course MSE/CIA/SEE max marks and weightages. Do not store student marks in this file.",
   "gradeScale": [
     { "grade": "O",  "label": "Outstanding", "min": 90, "max": 100, "points": 10, "colorKey": "o" },
     { "grade": "A+", "label": "Excellent",   "min": 80, "max": 89,  "points": 9,  "colorKey": "ap" },
@@ -20,9 +20,10 @@
     { "value": "W",  "label": "Withdrawn (W)" }
   ],
   "weightagePresets": [
-    { "id": "20-40-40", "label": "20 MSE + 40 Internals + 40 SEE", "shortLabel": "20 / 40 / 40", "mse": 20, "internals": 40, "see": 40 },
-    { "id": "30-30-40", "label": "30 MSE + 30 Internals + 40 SEE", "shortLabel": "30 / 30 / 40", "mse": 30, "internals": 30, "see": 40 },
-    { "id": "custom",   "label": "Custom split",                   "shortLabel": "Custom",       "mse": 25, "internals": 35, "see": 40 }
+    { "id": "course-default", "label": "Course default (official EaseGPA split)", "shortLabel": "Course default", "mse": 30, "internals": 30, "see": 40 },
+    { "id": "20-40-40",       "label": "20 MSE + 40 Internals + 40 SEE",          "shortLabel": "20 / 40 / 40",   "mse": 20, "internals": 40, "see": 40 },
+    { "id": "30-30-40",       "label": "30 MSE + 30 Internals + 40 SEE",          "shortLabel": "30 / 30 / 40",   "mse": 30, "internals": 30, "see": 40 },
+    { "id": "custom",         "label": "Custom split",                            "shortLabel": "Custom",         "mse": 25, "internals": 35, "see": 40 }
   ],
   "whatIfScenarios": [
     { "id": "worst",     "label": "Pass (40%)",   "description": "Fill End Sem with 40% marks",  "seeRatio": 0.40 },
@@ -33,7 +34,12 @@
   "defaultComponentMax": {
     "mseMax": 40,
     "internalsMax": 40,
-    "seeMax": 80
+    "seeMax": 80,
+    "mseScale": 30,
+    "internalsScale": 30,
+    "seeScale": 40,
+    "modules": 5,
+    "marksPerModule": 16
   },
   "defaultSelection": {
     "branch": "",
@@ -42,10 +48,14 @@
     "cycle": ""
   },
   "branches": [
-    { "value": "cse-core", "label": "CSE Core",     "shortLabel": "CSE" },
-    { "value": "aiml",     "label": "AIML",         "shortLabel": "AIML" },
-    { "value": "ds",       "label": "Data Science", "shortLabel": "DS" },
-    { "value": "ece",      "label": "ECE",          "shortLabel": "ECE" }
+    { "value": "cse",      "label": "CSE",                 "shortLabel": "CSE" },
+    { "value": "cst",      "label": "CST",                 "shortLabel": "CST" },
+    { "value": "aiml",     "label": "AI & ML",             "shortLabel": "AIML" },
+    { "value": "cybersec", "label": "Cyber Security",      "shortLabel": "CYS" },
+    { "value": "csme",     "label": "CSME",                "shortLabel": "CSME" },
+    { "value": "ece",      "label": "ECE",                 "shortLabel": "ECE" },
+    { "value": "cserobo",  "label": "CSE (AI & Robotics)", "shortLabel": "AI&R" },
+    { "value": "cseds",    "label": "CS (DS)",             "shortLabel": "DS" }
   ],
   "years": [
     { "value": "1", "label": "1st Year" },
@@ -69,18 +79,164 @@
     { "value": "regular",   "label": "Regular",   "shortLabel": "Reg" }
   ],
   "curricula": {
-    "cse-core|1|1|chemistry": {
-      "title": "CSE Core · Sem 1 · Chem",
+    "*|1|1|chemistry": {
+      "title": "Sem 1 · Chemistry Cycle",
+      "isCycle": true,
       "courses": [
-        { "id": "ladf",   "code": "LADF",   "name": "Linear Algebra and Data Foundations",      "credits": 3, "hasSEE": true },
-        { "id": "chem",   "code": "CHEM",   "name": "Engineering Chemistry for CS Cluster",     "credits": 3, "hasSEE": true },
-        { "id": "eggd",   "code": "EGGD",   "name": "Engineering Graphics & Generative Design", "credits": 3, "hasSEE": true },
-        { "id": "c-prog", "code": "C Prog", "name": "Introduction to C Programming",            "credits": 3, "hasSEE": true },
-        { "id": "hcd",    "code": "HCD",    "name": "Human-Centered Design, Ethics & Values",   "credits": 2, "hasSEE": false, "maxMarks": 100 },
-        { "id": "es",     "code": "ES",     "name": "Environmental Science",                    "credits": 2, "hasSEE": false, "maxMarks": 100 },
-        { "id": "ds",     "code": "DS",     "name": "Design Studio I",                          "credits": 2, "hasSEE": false, "maxMarks": 100 },
-        { "id": "icl",    "code": "ICL",    "name": "Indian Constitution & Law",                "credits": 1, "hasSEE": false, "maxMarks": 50 },
-        { "id": "cts",    "code": "CTS",    "name": "Cognitive & Technical Skills - I",         "credits": 1, "hasSEE": false, "maxMarks": 100 }
+        { "id": "s1c-ladf", "code": "LADF", "name": "Linear Algebra and Data Foundations",         "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30,  "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s1c-chem", "code": "CHEM", "name": "Engineering Chemistry",                       "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40,  "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s1c-eggd", "code": "EGGD", "name": "Engineering Graphics & Generative Design",    "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40,  "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s1c-cpps", "code": "CPPS", "name": "Introduction to C Programming",               "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30,  "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s1c-es",   "code": "ES",   "name": "Environmental Science",                       "credits": 2, "hasSEE": false, "maxMarks": 100 },
+        { "id": "s1c-hcd",  "code": "HCD",  "name": "Human-Centered Design, Ethics & Values",      "credits": 2, "hasSEE": false, "maxMarks": 100 },
+        { "id": "s1c-ds",   "code": "DS",   "name": "Design Studio I: Engineering Problem Solving","credits": 2, "hasSEE": false, "maxMarks": 100 },
+        { "id": "s1c-icl",  "code": "ICL",  "name": "Indian Constitution & Law",                   "credits": 1, "hasSEE": false, "maxMarks": 50 }
+      ]
+    },
+    "*|1|1|physics": {
+      "title": "Sem 1 · Physics Cycle",
+      "isCycle": true,
+      "courses": [
+        { "id": "s1p-ladf", "code": "LADF", "name": "Linear Algebra And Data Foundations",                    "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30,  "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s1p-phy",  "code": "PHY",  "name": "Engineering Physics",                                    "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40,  "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s1p-cppy", "code": "CPPY", "name": "Computation Thinking & Programming Using Python",        "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40,  "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s1p-fai",  "code": "FAI",  "name": "Foundation of AI & Authentic Intelligence",              "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30,  "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s1p-ieee", "code": "IEEE", "name": "Introduction to Electrical and Electronic Engineering",  "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30,  "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s1p-ectw", "code": "ECTW", "name": "Engineering Communication & Technical Writing",          "credits": 2, "hasSEE": false, "maxMarks": 100 },
+        { "id": "s1p-bio",  "code": "BIO",  "name": "Biology for Engineers",                                  "credits": 2, "hasSEE": false, "maxMarks": 100 },
+        { "id": "s1p-kan",  "code": "KAN",  "name": "Kannada Kali/Manasu",                                    "credits": 1, "hasSEE": false, "maxMarks": 50 }
+      ]
+    },
+    "cse|2|3|regular": {
+      "title": "CSE · Sem 3",
+      "courses": [
+        { "id": "s3-cse-apsp", "code": "APSP", "name": "Applied Statistics & Stochastic Processes",   "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cse-dsa",  "code": "DSA",  "name": "Data Structures and Algorithms",              "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cse-dld",  "code": "DLD",  "name": "Digital Logic Design",                        "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cse-dbms", "code": "DBMS", "name": "Database Management System",                  "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cse-dmgt", "code": "DMGT", "name": "Discrete Mathematics and Graph Theory",       "credits": 2, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cse-fai",  "code": "FAI",  "name": "Foundations of AI & Authentic Intelligence",  "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cse-sec",  "code": "SEC",  "name": "Skill Enhancement Course",                    "credits": 2, "hasSEE": false, "maxMarks": 100 }
+      ]
+    },
+    "cst|2|3|regular": {
+      "title": "CST · Sem 3",
+      "courses": [
+        { "id": "s3-cst-assp",  "code": "ASSP",  "name": "Applied Statistics and Stochastic Processes",         "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cst-ds",    "code": "DS",    "name": "Data Structures",                                     "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cst-ldcoa", "code": "LDCOA", "name": "Logic Design and Computer Organization Architecture", "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cst-dbms",  "code": "DBMS",  "name": "Database Management Systems",                         "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cst-ssif",  "code": "SSIF",  "name": "Sensors, Systems and IOT Fundamentals",               "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cst-se",    "code": "SE",    "name": "Sustainable Engineering and ESG",                     "credits": 2, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cst-aifsd", "code": "AIFSD", "name": "AI Powered Full Stack Web Development",               "credits": 2, "hasSEE": false, "maxMarks": 100 }
+      ]
+    },
+    "aiml|2|3|regular": {
+      "title": "AI & ML · Sem 3",
+      "courses": [
+        { "id": "s3-aiml-apsp", "code": "APSP", "name": "Applied Statistics & Stochastic Processes", "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-aiml-aies", "code": "AIES", "name": "AI for Embedded Systems",                   "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-aiml-coa",  "code": "COA",  "name": "Computer Organization and Architecture",    "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-aiml-ai",   "code": "AI",   "name": "Artificial Intelligence",                   "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-aiml-dbms", "code": "DBMS", "name": "Principles of Database Management",         "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 40,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-aiml-ds",   "code": "DS",   "name": "Data Structures",                           "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 40,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-aiml-sec",  "code": "SEC",  "name": "Java",                                      "credits": 2, "hasSEE": false, "maxMarks": 100 }
+      ]
+    },
+    "cybersec|2|3|regular": {
+      "title": "Cyber Security · Sem 3",
+      "courses": [
+        { "id": "s3-cys-assp", "code": "ASSP", "name": "Applied Statistics and Stochastic Processes", "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cys-dsa",  "code": "DSA",  "name": "Data Structures and Algorithms",              "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cys-dlco", "code": "DLCO", "name": "Digital Logic and Computer Organization",     "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cys-cn",   "code": "CN",   "name": "Computer Networks",                           "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cys-cse",  "code": "CSE",  "name": "Cyber Security Essentials",                   "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cys-sesg", "code": "SESG", "name": "Sustainability Engineering",                  "credits": 2, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-cys-sec",  "code": "SEC",  "name": "Linux",                                       "credits": 2, "hasSEE": false, "maxMarks": 100 }
+      ]
+    },
+    "csme|2|3|regular": {
+      "title": "CSME · Sem 3",
+      "courses": [
+        { "id": "s3-csme-assp", "code": "ASSP", "name": "Applied Statistics & Stochastic Processes",    "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-csme-dsa",  "code": "DSA",  "name": "Data Structures and Algorithms",               "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-csme-dbms", "code": "DBMS", "name": "Database Management System",                   "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-csme-ibsp", "code": "IBSP", "name": "Introduction to Biomedical Signal Processing", "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-csme-dmgt", "code": "DMGT", "name": "Discrete Mathematics and Graph Theory",        "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-csme-se",   "code": "SE",   "name": "Sustainable Engineering and ESG",              "credits": 2, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-csme-sec",  "code": "SEC",  "name": "Skill Enhancement Course",                     "credits": 2, "hasSEE": false, "maxMarks": 100 }
+      ]
+    },
+    "ece|2|3|regular": {
+      "title": "ECE · Sem 3",
+      "courses": [
+        { "id": "s3-ece-assp", "code": "ASSP", "name": "Applied Statistics & Stochastic Processes", "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ece-aec",  "code": "AEC",  "name": "Analog Electronics Circuits",               "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ece-dld",  "code": "DLD",  "name": "Digital Logic Design",                      "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ece-iot",  "code": "IoT",  "name": "IoT-Enabled Sensor Engineering",            "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ece-dmgt", "code": "DMGT", "name": "Discrete Mathematics and Graph Theory",     "credits": 2, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ece-coa",  "code": "COA",  "name": "Computer Organisation & Architecture",      "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ece-sec",  "code": "SEC",  "name": "Skill Enhancement Course",                  "credits": 2, "hasSEE": false, "maxMarks": 100 }
+      ]
+    },
+    "cserobo|2|3|regular": {
+      "title": "CSE (AI & Robotics) · Sem 3",
+      "courses": [
+        { "id": "s3-robo-assp",  "code": "ASSP",  "name": "Applied Statistics & Stochastic Processes",       "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-robo-dsa",   "code": "DSA",   "name": "Data Structures & Algorithm",                     "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-robo-dbms",  "code": "DBMS",  "name": "Database Management Systems",                     "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-robo-aied",  "code": "AIED",  "name": "AI Edge Devices",                                 "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-robo-ssiot", "code": "SSIOT", "name": "Sensors, Systems & IoT Fundamentals",             "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-robo-se",    "code": "SE",    "name": "Sustainability Engineering & ESG",                "credits": 2, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-robo-git",   "code": "GIT",   "name": "Git for Software Development and Collaboration",  "credits": 2, "hasSEE": false, "maxMarks": 50 },
+        { "id": "s3-robo-hp",    "code": "H&P",   "name": "Hydraulics and Pneumatics",                       "credits": 2, "hasSEE": false, "maxMarks": 50 }
+      ]
+    },
+    "cseds|2|3|regular": {
+      "title": "CS (DS) · Sem 3",
+      "courses": [
+        { "id": "s3-ds-assp", "code": "ASSP", "name": "Applied Statistics & Stochastic Processes",                        "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ds-ds",   "code": "DS",   "name": "Data Structures",                                                  "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ds-dbms", "code": "DBMS", "name": "Database Management Systems",                                      "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ds-coa",  "code": "COA",  "name": "Computer Organization and Architecture",                           "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ds-iot",  "code": "IoT",  "name": "IoT and Sensor Systems",                                           "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ds-se",   "code": "SE",   "name": "Sustainability Engineering & Environmental Social and Governance", "credits": 2, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s3-ds-sec",  "code": "SEC",  "name": "Skill Enhancement Course",                                         "credits": 2, "hasSEE": false, "maxMarks": 100 }
+      ]
+    },
+    "cse|3|5|regular": {
+      "title": "CSE · Sem 5",
+      "courses": [
+        { "id": "s5-cse-gpu", "code": "GPU", "name": "GPU Architecture & Programming",     "credits": 4, "hasSEE": true, "maxMSE": 40, "mseScale": 20, "maxCIA": 40, "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cse-ml",  "code": "ML",  "name": "Machine Learning",                   "credits": 4, "hasSEE": true, "maxMSE": 40, "mseScale": 20, "maxCIA": 40, "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cse-ai",  "code": "AI",  "name": "AI-Driven Software Engineering",     "credits": 3, "hasSEE": true, "maxMSE": 40, "mseScale": 30, "maxCIA": 30, "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cse-os",  "code": "OS",  "name": "Operating Systems",                  "credits": 3, "hasSEE": true, "maxMSE": 40, "mseScale": 30, "maxCIA": 30, "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cse-ids", "code": "IDS", "name": "Introduction to Data Science",       "credits": 2, "hasSEE": true, "maxMSE": 40, "mseScale": 30, "maxCIA": 30, "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cse-atc", "code": "ATC", "name": "Automata Theory & Compiler Design",  "credits": 2, "hasSEE": true, "maxMSE": 40, "mseScale": 30, "maxCIA": 30, "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cse-sec", "code": "SEC", "name": "Skill Enhancement Course",           "credits": 3, "hasSEE": true, "maxMSE": 40, "mseScale": 30, "maxCIA": 30, "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 }
+      ]
+    },
+    "cybersec|3|5|regular": {
+      "title": "Cyber Security · Sem 5",
+      "courses": [
+        { "id": "s5-cys-iacd", "code": "IACD", "name": "Introduction to Automata and Compiler Design", "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cys-os",   "code": "OS",   "name": "Operating Systems",                            "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cys-cns",  "code": "CNS",  "name": "Cryptography and Network Security",            "credits": 4, "hasSEE": true,  "maxMSE": 40, "mseScale": 20, "maxCIA": 40,  "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cys-ff",   "code": "FF",   "name": "Forensics Fundamentals",                       "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cys-as",   "code": "AS",   "name": "Application Security",                         "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cys-secd", "code": "SECD", "name": "Security Engineering and Cyber Defense",       "credits": 3, "hasSEE": true,  "maxMSE": 40, "mseScale": 30, "maxCIA": 30,  "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-cys-sec",  "code": "SEC",  "name": "Full Stack Development",                       "credits": 2, "hasSEE": false, "maxMarks": 100 }
+      ]
+    },
+    "cseds|3|5|regular": {
+      "title": "CS (DS) · Sem 5",
+      "courses": [
+        { "id": "s5-ds-bda", "code": "BDA", "name": "Big Data Analytics",          "credits": 4, "hasSEE": true, "maxMSE": 40, "mseScale": 30, "maxCIA": 30, "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-ds-cde", "code": "CDE", "name": "Cloud Data Engineering",      "credits": 4, "hasSEE": true, "maxMSE": 40, "mseScale": 30, "maxCIA": 30, "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-ds-dl",  "code": "DL",  "name": "Deep Learning",               "credits": 4, "hasSEE": true, "maxMSE": 40, "mseScale": 20, "maxCIA": 40, "ciaScale": 40, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-ds-os",  "code": "OS",  "name": "Operating System",            "credits": 3, "hasSEE": true, "maxMSE": 40, "mseScale": 30, "maxCIA": 30, "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-ds-fai", "code": "FAI", "name": "Foundations of AI",           "credits": 3, "hasSEE": true, "maxMSE": 40, "mseScale": 30, "maxCIA": 30, "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 },
+        { "id": "s5-ds-nlp", "code": "NLP", "name": "Natural Language Processing", "credits": 3, "hasSEE": true, "maxMSE": 40, "mseScale": 30, "maxCIA": 30, "ciaScale": 30, "seeMax": 80, "seeScale": 40, "modules": 5, "marksPerModule": 16 }
       ]
     }
   }
